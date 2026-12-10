@@ -8,3 +8,8 @@ crons = ["* * * * *"]
 
 [observability]
 enabled = true
+
+[[d1_databases]]
+binding = "D8"
+database_name = "eth-e10-db"
+database_id = "a368864f-40f4-4364-a731-f099cf115307"
