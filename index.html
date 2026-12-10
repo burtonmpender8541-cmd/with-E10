@@ -3,274 +3,464 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ETH-E10 R02</title>
-
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ETH-E10 V1.1</title>
 <style>
-body {
-  background: #0b1220;
-  color: #f1f5f9;
-  font-family: -apple-system, sans-serif;
-  margin: 0;
-  padding: 20px;
+*{box-sizing:border-box}
+body{
+ background:#0b1220;color:#f1f5f9;
+ font-family:-apple-system,sans-serif;
+ margin:0;padding:18px
 }
-h1 {
-  font-size: 25px;
-  margin-bottom: 5px;
+h1{font-size:26px;margin-bottom:5px}
+.card{
+ background:#172235;border-radius:16px;
+ padding:18px;margin:14px 0
 }
-.card {
-  background: #172235;
-  padding: 18px;
-  border-radius: 16px;
-  margin: 14px 0;
+.label{color:#94a3b8;font-size:14px}
+.value{font-size:28px;font-weight:bold;margin:8px 0}
+.good{color:#34d399}
+.bad{color:#f87171}
+.grid{
+ display:grid;grid-template-columns:1fr 1fr;
+ gap:18px
 }
-.label {
-  color: #94a3b8;
-  font-size: 14px;
+button{
+ background:#2563eb;color:white;
+ border:0;border-radius:12px;
+ width:100%;padding:16px;font-size:17px
 }
-.value {
-  font-size: 28px;
-  font-weight: bold;
-  margin: 8px 0;
-}
-.good { color: #34d399; }
-.bad { color: #f87171; }
-button {
-  background: #2563eb;
-  color: white;
-  border: 0;
-  border-radius: 12px;
-  padding: 16px;
-  width: 100%;
-  font-size: 17px;
-}
-button:disabled {
-  opacity: 0.5;
-}
-small {
-  color: #94a3b8;
-  line-height: 1.6;
+button:disabled{opacity:.5}
+small{color:#94a3b8;line-height:1.7}
+.record{
+ padding:12px 0;
+ border-bottom:1px solid #334155;
+ font-size:14px;line-height:1.8
 }
 </style>
 </head>
-
 <body>
 
-<h1>ETH-E10</h1>
-<div class="label">R02 · 10分钟 · 模拟研究</div>
+<h1>ETH-E10 V1.1</h1>
+<div class="label">R02 冻结模型 · 现货模拟研究</div>
 
 <div class="card">
-  <div class="label">行情状态</div>
-  <p id="status">等待检测</p>
-  <small id="stamp"></small>
+ <div id="status">正在初始化</div>
+ <small id="stamp"></small>
 </div>
 
 <div class="card">
-  <div class="label">ETH现货参考价格</div>
-  <div class="value" id="price">--</div>
+ <div class="label">ETH现货参考价格</div>
+ <div class="value" id="price">--</div>
 </div>
 
 <div class="card">
-  <div class="label">成交量倍数 / 2.50</div>
-  <div class="value" id="volume">--</div>
-
-  <div class="label">主动成交失衡 / 0.20</div>
-  <div class="value" id="imbalance">--</div>
-
-  <div class="label">标准化价格推动 / 1.00</div>
-  <div class="value" id="alignment">--</div>
+ <div class="label">R02模型状态</div>
+ <div class="value" id="result">等待检测</div>
+ <small id="detail"></small>
 </div>
 
 <div class="card">
-  <div class="label">R02 条件检测</div>
-  <div class="value" id="result">等待数据</div>
-  <small id="detail"></small>
+ <div class="label">成交量倍数 / 2.50</div>
+ <div class="value" id="volume">--</div>
+ <div class="label">主动成交失衡 / 0.20</div>
+ <div class="value" id="imbalance">--</div>
+ <div class="label">标准化价格推动 / 1.00</div>
+ <div class="value" id="alignment">--</div>
 </div>
 
 <button id="refresh" onclick="run()">
-  刷新行情并检测
+ 手动刷新
 </button>
 
 <div class="card">
-  <div class="label">历史独立测试胜率</div>
-  <div class="value">60.10%</div>
-  <small>
-    历史样本604笔。<br>
-    不代表实时胜率或事件合约实际收益。
-  </small>
+ <div class="label">网页打开时自动检测</div>
+ <div id="countdown">等待刷新</div>
+</div>
+
+<div class="card">
+ <h3>前瞻性模拟统计</h3>
+ <div class="grid">
+  <div>
+   <div class="label">已结算</div>
+   <div class="value" id="count">0</div>
+  </div>
+  <div>
+   <div class="label">模拟胜率</div>
+   <div class="value" id="rate">--</div>
+  </div>
+  <div>
+   <div class="label">累计模拟盈亏</div>
+   <div class="value" id="profit">0</div>
+  </div>
+  <div>
+   <div class="label">每1U数学期望</div>
+   <div class="value" id="ev">--</div>
+  </div>
+  <div>
+   <div class="label">待结算</div>
+   <div class="value" id="pending">0</div>
+  </div>
+  <div>
+   <div class="label">最大回撤</div>
+   <div class="value" id="dd">0</div>
+  </div>
+ </div>
+</div>
+
+<div class="card">
+ <h3>最近模拟记录</h3>
+ <div id="history">暂无记录</div>
+</div>
+
+<div class="card">
+ <div class="label">历史独立测试</div>
+ <div class="value">60.10%</div>
+ <small>
+  历史现货模拟样本604笔。<br>
+  本程序不连接交易账户，不自动下注。<br>
+  历史胜率不代表未来胜率。<br>
+  模拟结算不等于事件合约实际结算。
+ </small>
 </div>
 
 <script>
-const BASE = "https://data-api.binance.vision";
-const $ = id => document.getElementById(id);
+const BASE="https://data-api.binance.vision";
+const KEY="ETH_E10_R02_V11";
+const $=id=>document.getElementById(id);
+const sum=a=>a.reduce((x,y)=>x+y,0);
 
-async function api(path, params = {}) {
-  const query = new URLSearchParams(params);
-  const url = BASE + path + "?" + query;
-  const r = await fetch(url, {
-    cache: "no-store"
+let records=[];
+let busy=false;
+let nextRun=0;
+let storageOK=true;
+
+try{
+ records=JSON.parse(localStorage.getItem(KEY)||"[]");
+ if(!Array.isArray(records))throw new Error();
+}catch(e){
+ storageOK=false;
+ records=[];
+}
+
+function save(){
+ if(!storageOK)throw new Error("本地存储不可用");
+ localStorage.setItem(KEY,JSON.stringify(records));
+}
+
+function fmt(t){
+ return new Date(t).toLocaleString("zh-CN",{
+  timeZone:"Asia/Shanghai"
+ });
+}
+
+async function api(path,params={}){
+ const q=new URLSearchParams(params);
+ const r=await fetch(BASE+path+"?"+q,{
+  cache:"no-store"
+ });
+ if(!r.ok)throw new Error("HTTP "+r.status);
+ const data=await r.json();
+ if(data.code<0)throw new Error(data.msg);
+ return data;
+}
+
+function display(id,v,t){
+ $(id).textContent=v.toFixed(4);
+ $(id).className="value "+(v>=t?"good":"");
+}
+
+function stats(){
+ const done=records.filter(r=>r.status==="DONE")
+ .sort((a,b)=>a.end-b.end);
+
+ const wins=done.filter(r=>r.pnl>0).length;
+ const losses=done.filter(r=>r.pnl<0).length;
+ const pnl=sum(done.map(r=>r.pnl));
+
+ let equity=0,peak=0,dd=0;
+
+ for(const r of done){
+  equity+=r.pnl;
+  peak=Math.max(peak,equity);
+  dd=Math.max(dd,peak-equity);
+ }
+
+ $("count").textContent=done.length;
+ $("rate").textContent=wins+losses?
+ (100*wins/(wins+losses)).toFixed(2)+"%":"--";
+
+ $("profit").textContent=pnl.toFixed(2)+" U";
+ $("ev").textContent=done.length?
+ (pnl/done.length).toFixed(4):"--";
+
+ $("pending").textContent=records.filter(
+  r=>r.status==="PENDING"
+ ).length;
+
+ $("dd").textContent=dd.toFixed(2)+" U";
+
+ $("history").replaceChildren();
+
+ if(!records.length){
+  $("history").textContent="暂无记录";
+ }
+
+ for(const r of records.slice(-15).reverse()){
+  const div=document.createElement("div");
+  div.className="record";
+  const result=r.status==="DONE"?
+   (r.pnl>0?"胜":r.pnl<0?"负":"平")+
+   " / "+r.pnl.toFixed(2)+" U":
+   r.status==="PENDING"?"待结算":"无效";
+
+  div.textContent=fmt(r.start)+" | 模拟"+
+   (r.direction===1?"上涨":"下跌")+
+   " | "+result;
+
+  $("history").appendChild(div);
+ }
+}
+
+async function settle(now){
+ for(const r of records){
+  if(r.status!=="PENDING"||now<r.end)continue;
+
+  const bars=await api("/api/v3/klines",{
+   symbol:"ETHUSDT",
+   interval:"1m",
+   startTime:r.start,
+   endTime:r.end-1,
+   limit:10
   });
-  if (!r.ok) {
-    throw new Error("HTTP " + r.status);
+
+  if(!Array.isArray(bars)||bars.length!==10)
+   continue;
+
+  if(!bars.every((b,i)=>
+   Number(b[0])===r.start+i*60000
+  ))continue;
+
+  const entry=Number(bars[0][1]);
+  const exit=Number(bars[9][4]);
+
+  if(!Number.isFinite(entry)||
+     !Number.isFinite(exit)||
+     entry<=0||exit<=0)continue;
+
+  const move=Math.sign(exit-entry);
+
+  r.entry=entry;
+  r.exit=exit;
+  r.pnl=move===0?0:
+   move===r.direction?0.8:-1;
+  r.status="DONE";
+  save();
+ }
+}
+
+async function run(){
+ if(busy)return;
+ busy=true;
+
+ $("refresh").disabled=true;
+ $("status").textContent="正在获取行情";
+ $("status").className="";
+ $("result").textContent="计算中";
+ $("detail").textContent="";
+
+ for(const id of [
+  "price","volume","imbalance","alignment","stamp"
+ ]){
+  $(id).textContent="--";
+ }
+
+ try{
+  if(!storageOK)
+   throw new Error("本地存储不可用");
+
+  const clock=await api("/api/v3/time");
+  const minute=Math.floor(
+   clock.serverTime/60000
+  )*60000;
+
+  const recent=await api("/api/v3/klines",{
+   symbol:"ETHUSDT",
+   interval:"1m",
+   limit:1000,
+   endTime:minute-1
+  });
+
+  const older=await api("/api/v3/klines",{
+   symbol:"ETHUSDT",
+   interval:"1m",
+   limit:1000,
+   endTime:Number(recent[0][0])-1
+  });
+
+  const map=new Map();
+
+  for(const b of older.concat(recent)){
+   if(Number(b[6])<minute)
+    map.set(Number(b[0]),b);
   }
-  return await r.json();
-}
 
-function sum(a) {
-  return a.reduce((x,y) => x+y, 0);
-}
+  const data=Array.from(map.values())
+   .sort((a,b)=>Number(a[0])-Number(b[0]));
 
-function display(id, value, threshold) {
-  $(id).textContent = value.toFixed(4);
-  $(id).className =
-    "value " + (value >= threshold ? "good" : "");
-}
+  const n=data.length;
 
-async function run() {
-  $("refresh").disabled = true;
-  $("status").textContent = "正在获取行情";
-  $("result").textContent = "计算中";
-  $("detail").textContent = "";
+  if(n<1460)
+   throw new Error("预热数据不足");
 
-  for (const id of [
-    "price","volume","imbalance","alignment","stamp"
-  ]) {
-    $(id).textContent = "--";
+  if(Number(data[n-1][0])!==minute-60000)
+   throw new Error("最新K线尚未到达");
+
+  for(let i=1;i<n;i++){
+   if(Number(data[i][0])-Number(data[i-1][0])
+    !==60000)
+    throw new Error("K线存在缺口");
   }
 
-  try {
-    const clock = await api("/api/v3/time");
-    const minute = Math.floor(
-      clock.serverTime / 60000
-    ) * 60000;
+  const w=15;
+  const win=data.slice(-w);
+  const base=data.slice(n-w-1440,n-w);
 
-    const recent = await api("/api/v3/klines", {
-      symbol: "ETHUSDT",
-      interval: "1m",
-      limit: 1000,
-      endTime: minute - 1
-    });
+  const total=sum(win.map(b=>Number(b[5])));
+  const buy=sum(win.map(b=>Number(b[9])));
 
-    const older = await api("/api/v3/klines", {
-      symbol: "ETHUSDT",
-      interval: "1m",
-      limit: 1000,
-      endTime: Number(recent[0][0]) - 1
-    });
+  const imb=(2*buy-total)/total;
 
-    const raw = older.concat(recent)
-      .filter(x => Number(x[6]) < minute);
+  const normal=sum(
+   base.map(b=>Number(b[5]))
+  )/1440*w;
 
-    const map = new Map();
-    raw.forEach(x => map.set(Number(x[0]), x));
+  const vr=total/normal;
 
-    const data = Array.from(map.values())
-      .sort((a,b) => Number(a[0])-Number(b[0]));
+  const ret=Math.log(Number(data[n-1][4]))-
+   Math.log(Number(data[n-w][1]));
 
-    const n = data.length;
+  let sq=0;
 
-    if (n < 1460) {
-      throw new Error("预热数据不足");
-    }
-
-    if (Number(data[n-1][0]) !== minute-60000) {
-      throw new Error("最新K线尚未到达");
-    }
-
-    for (let i=1; i<n; i++) {
-      if (Number(data[i][0]) -
-          Number(data[i-1][0]) !== 60000) {
-        throw new Error("K线存在时间缺口");
-      }
-    }
-
-    const w = 15;
-    const window = data.slice(-w);
-    const baseline = data.slice(n-w-1440,n-w);
-
-    const total = sum(window.map(x => Number(x[5])));
-    const buy = sum(window.map(x => Number(x[9])));
-
-    const imb = (2*buy-total)/total;
-
-    const normal = sum(
-      baseline.map(x => Number(x[5]))
-    ) / 1440 * w;
-
-    const vr = total/normal;
-
-    const ret =
-      Math.log(Number(data[n-1][4])) -
-      Math.log(Number(data[n-w][1]));
-
-    let squares = 0;
-
-    for (let i=n-w; i<n; i++) {
-      const r =
-        Math.log(Number(data[i][4])) -
-        Math.log(Number(data[i-1][4]));
-      squares += r*r;
-    }
-
-    const volatility = Math.sqrt(squares);
-    const alignment = Math.sign(imb)*ret/volatility;
-
-    if (![imb,vr,alignment].every(Number.isFinite)) {
-      throw new Error("特征计算异常");
-    }
-
-    const ticker = await api("/api/v3/ticker/price", {
-      symbol: "ETHUSDT"
-    });
-
-    const observed = await api("/api/v3/time");
-
-    if (Math.floor(observed.serverTime/60000)*60000
-        !== minute) {
-      throw new Error("分钟已切换，请重新检测");
-    }
-
-    $("price").textContent =
-      Number(ticker.price).toFixed(2) + " USDT";
-
-    display("volume",vr,2.5);
-    display("imbalance",Math.abs(imb),0.2);
-    display("alignment",alignment,1.0);
-
-    const checks = [
-      vr >= 2.5,
-      Math.abs(imb) >= 0.2,
-      alignment >= 1
-    ];
-
-    const count = checks.filter(Boolean).length;
-
-    $("result").textContent =
-      count === 3
-      ? "满足研究条件"
-      : "暂无有效信号";
-
-    $("detail").textContent =
-      "满足条件：" + count + " / 3";
-
-    $("stamp").textContent =
-      new Date(observed.serverTime)
-      .toLocaleString("zh-CN", {
-        timeZone:"Asia/Shanghai"
-      }) + " 北京时间";
-
-    $("status").textContent = "行情检测成功";
-    $("status").className = "good";
-
-  } catch(e) {
-    $("status").textContent = "检测失败：" + e.message;
-    $("status").className = "bad";
-    $("result").textContent = "数据不可用";
-  } finally {
-    $("refresh").disabled = false;
+  for(let i=n-w;i<n;i++){
+   const r=Math.log(Number(data[i][4]))-
+    Math.log(Number(data[i-1][4]));
+   sq+=r*r;
   }
+
+  const al=Math.sign(imb)*ret/Math.sqrt(sq);
+
+  if(![imb,vr,al].every(Number.isFinite))
+   throw new Error("特征计算异常");
+
+  const ticker=await api("/api/v3/ticker/price",{
+   symbol:"ETHUSDT"
+  });
+
+  const observed=await api("/api/v3/time");
+  const now=observed.serverTime;
+
+  if(Math.floor(now/60000)*60000!==minute)
+   throw new Error("分钟切换，等待重新检测");
+
+  $("price").textContent=
+   Number(ticker.price).toFixed(2)+" USDT";
+
+  display("volume",vr,2.5);
+  display("imbalance",Math.abs(imb),0.2);
+  display("alignment",al,1);
+
+  const checks=[
+   vr>=2.5,
+   Math.abs(imb)>=0.2,
+   al>=1
+  ];
+
+  const count=checks.filter(Boolean).length;
+
+  $("detail").textContent=
+   "满足条件："+count+" / 3";
+
+  $("result").textContent=
+   count===3?"满足模拟研究条件":"暂无有效信号";
+
+  // 仅记录模拟预测，不执行真实交易。
+  // 使用下一完整分钟作为模拟起点，
+  // 避免把已发生的价格作为实际入场价。
+
+  const start=minute+60000;
+
+  const overlap=records.some(
+   r=>start<r.end&&start>=r.start
+  );
+
+  const duplicate=records.some(
+   r=>r.start===start
+  );
+
+  if(count===3&&!overlap&&!duplicate){
+   records.push({
+    observed:now,
+    start:start,
+    end:start+600000,
+    direction:-Math.sign(imb),
+    imbalance:imb,
+    volumeRatio:vr,
+    alignment:al,
+    status:"PENDING"
+   });
+
+   save();
+
+   $("detail").textContent+=
+    " | 已记录下一分钟模拟样本";
+  }
+
+  $("stamp").textContent=fmt(now)+" 北京时间";
+  $("status").textContent="行情检测成功";
+  $("status").className="good";
+
+  await settle(now);
+  stats();
+
+  nextRun=Date.now()+
+   Math.max(2000,minute+62000-now);
+
+ }catch(e){
+  $("status").textContent="检测异常："+e.message;
+  $("status").className="bad";
+  $("result").textContent="数据不可用";
+  $("detail").textContent="";
+  nextRun=Date.now()+10000;
+ }finally{
+  busy=false;
+  $("refresh").disabled=false;
+ }
 }
 
+setInterval(()=>{
+ if(busy){
+  $("countdown").textContent="正在检测";
+  return;
+ }
+
+ if(document.hidden)return;
+
+ const left=Math.max(0,
+  Math.ceil((nextRun-Date.now())/1000)
+ );
+
+ $("countdown").textContent=
+  left+" 秒后自动检测";
+
+ if(left===0)run();
+},1000);
+
+document.addEventListener("visibilitychange",()=>{
+ if(!document.hidden)run();
+});
+
+stats();
 run();
 </script>
 </body>
