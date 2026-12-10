@@ -851,5 +851,514 @@ document.addEventListener("visibilitychange",()=>{
 render();
 run();
 </script>
+
+<script>
+/* ETH-E10 V1.4
+   M17 前瞻性模拟观察
+   保留原有 R02 和云端记录
+*/
+
+const M17_KEY = "ETH_E10_M17_V14";
+
+let m17 = JSON.parse(
+ localStorage.getItem(M17_KEY) || "[]"
+);
+
+let m17Busy = false;
+
+function m17Save(){
+ localStorage.setItem(
+  M17_KEY, JSON.stringify(m17)
+ );
+}
+
+document.title = "ETH-E10 V1.4";
+
+document.querySelector("h1").textContent =
+ "ETH-E10 V1.4";
+
+const panel = document.createElement("div");
+
+panel.innerHTML = `
+<div class="card">
+ <h3>M17 · 模拟辅助观察</h3>
+ <div class="label">
+  历史验证胜率 58.14% · 日均11.53次
+ </div>
+
+ <div id="m17Signal" class="value">
+  等待检测
+ </div>
+
+ <div id="m17Detail"></div>
+
+ <div class="label">成交量倍数 ≥ 1.50</div>
+ <div id="m17Vol" class="value">--</div>
+
+ <div class="label">主动成交失衡 ≥ 0.20</div>
+ <div id="m17Imb" class="value">--</div>
+
+ <div class="label">标准化价格推动 ≥ 0.75</div>
+ <div id="m17Align" class="value">--</div>
+
+ <small id="m17Time"></small>
+</div>
+
+<div class="card">
+ <h3>主观判断记录</h3>
+
+ <div id="m17Decision">暂无待判断样本</div>
+
+ <button id="m17Accept"
+  onclick="m17Choose('ACCEPT')">
+  采纳（模拟）
+ </button>
+
+ <button id="m17Reject"
+  class="secondary"
+  onclick="m17Choose('REJECT')">
+  放弃
+ </button>
+
+ <small>
+  所有样本均自动模拟结算。
+  判断须在信号出现后60秒内记录。
+ </small>
+</div>
+
+<div class="card">
+ <h3>M17 · 全部模拟样本</h3>
+ <div id="m17All"></div>
+</div>
+
+<div class="card">
+ <h3>你采纳的模拟样本</h3>
+ <div id="m17Accepted"></div>
+</div>
+
+<div class="card">
+ <h3>你放弃的模拟样本</h3>
+ <div id="m17Rejected"></div>
+</div>
+
+<div class="card">
+ <h3>M17 历史记录</h3>
+ <div id="m17History"></div>
+
+ <button onclick="m17Export()">
+  导出全部M17记录
+ </button>
+
+ <small>
+  M17记录保存在当前浏览器。
+  请勿清除浏览器网站数据。
+  原R02云端统计保持独立。
+  本模块仅模拟，不连接交易账户。
+ </small>
+</div>
+`;
+
+document.querySelector("h1").after(panel);
+
+function m17Active(){
+ const now = estimatedNow();
+
+ return m17.find(r =>
+  r.status === "PENDING" &&
+  !r.decision &&
+  now >= r.observed &&
+  now <= r.observed + 60000
+ );
+}
+
+function m17Choose(choice){
+ const r = m17Active();
+
+ if(!r) return;
+
+ r.decision = choice;
+ r.decisionTime = estimatedNow();
+
+ m17Save();
+ m17Render();
+}
+
+function m17Render(){
+
+ $("m17All").innerHTML =
+  statHTML(calculate(m17));
+
+ $("m17Accepted").innerHTML =
+  statHTML(calculate(
+   m17.filter(r => r.decision === "ACCEPT")
+  ));
+
+ $("m17Rejected").innerHTML =
+  statHTML(calculate(
+   m17.filter(r => r.decision === "REJECT")
+  ));
+
+ const active = m17Active();
+
+ $("m17Accept").disabled = !active;
+ $("m17Reject").disabled = !active;
+
+ $("m17Decision").textContent = active
+  ? "待判断：" +
+    (active.direction === 1 ? "上涨" : "下跌")
+  : "暂无待判断样本";
+
+ $("m17History").replaceChildren();
+
+ if(!m17.length){
+  $("m17History").textContent = "暂无记录";
+ }
+
+ for(const r of m17.slice(-30).reverse()){
+
+  const div = document.createElement("div");
+
+  div.className = "record";
+
+  const decision =
+   r.decision === "ACCEPT" ? "已采纳" :
+   r.decision === "REJECT" ? "已放弃" :
+   "未判断";
+
+  const result =
+   r.status === "DONE"
+    ? (r.pnl > 0 ? "胜" :
+       r.pnl < 0 ? "负" : "平")
+    : "待结算";
+
+  div.textContent =
+   fmt(r.start) + " | " +
+   (r.direction === 1 ? "上涨" : "下跌") +
+   " | " + decision +
+   " | " + result;
+
+  $("m17History").appendChild(div);
+ }
+}
+
+async function m17Run(){
+
+ if(m17Busy || document.hidden) return;
+
+ m17Busy = true;
+
+ try{
+
+  const clock = await serverTime();
+
+  const minute =
+   Math.floor(clock / 60000) * 60000;
+
+  const recent = await api(
+   "/api/v3/klines", {
+    symbol:"ETHUSDT",
+    interval:"1m",
+    limit:1000,
+    endTime:minute-1
+   }
+  );
+
+  const older = await api(
+   "/api/v3/klines", {
+    symbol:"ETHUSDT",
+    interval:"1m",
+    limit:1000,
+    endTime:Number(recent[0][0])-1
+   }
+  );
+
+  const map = new Map();
+
+  for(const b of older.concat(recent)){
+   if(Number(b[6]) < minute){
+    map.set(Number(b[0]),b);
+   }
+  }
+
+  const data = Array.from(map.values())
+   .sort((a,b)=>Number(a[0])-Number(b[0]));
+
+  const n = data.length;
+
+  if(n < 1460){
+   throw new Error("数据不足");
+  }
+
+  if(Number(data[n-1][0]) !== minute-60000){
+   throw new Error("最新K线尚未到达");
+  }
+
+  for(let i=1;i<n;i++){
+   if(Number(data[i][0]) -
+      Number(data[i-1][0]) !== 60000){
+    throw new Error("K线存在缺口");
+   }
+  }
+
+  const w = 15;
+
+  const win = data.slice(-w);
+
+  const base = data.slice(
+   n-w-1440,n-w
+  );
+
+  const total = sum(
+   win.map(b=>Number(b[5]))
+  );
+
+  const buy = sum(
+   win.map(b=>Number(b[9]))
+  );
+
+  const imb = (2*buy-total)/total;
+
+  const normal = sum(
+   base.map(b=>Number(b[5]))
+  )/1440*w;
+
+  const vr = total/normal;
+
+  const ret =
+   Math.log(Number(data[n-1][4])) -
+   Math.log(Number(data[n-w][1]));
+
+  let sq = 0;
+
+  for(let i=n-w;i<n;i++){
+
+   const r =
+    Math.log(Number(data[i][4])) -
+    Math.log(Number(data[i-1][4]));
+
+   sq += r*r;
+  }
+
+  const al =
+   Math.sign(imb)*ret/Math.sqrt(sq);
+
+  if(![vr,imb,al].every(Number.isFinite)){
+   throw new Error("特征计算异常");
+  }
+
+  display("m17Vol",vr,1.5);
+  display("m17Imb",Math.abs(imb),0.2);
+  display("m17Align",al,0.75);
+
+  const checks = [
+   vr >= 1.5,
+   Math.abs(imb) >= 0.2,
+   al >= 0.75
+  ];
+
+  const count = checks.filter(Boolean).length;
+
+  const observed = await serverTime();
+
+  if(Math.floor(observed/60000)*60000
+     !== minute){
+   throw new Error("分钟切换");
+  }
+
+  $("m17Detail").textContent =
+   "满足条件：" + count + " / 3";
+
+  $("m17Time").textContent =
+   fmt(observed) + " 北京时间";
+
+  const overlap = m17.some(r =>
+   minute >= r.start && minute < r.end
+  );
+
+  const duplicate = m17.some(r =>
+   r.start === minute
+  );
+
+  if(count === 3 && !overlap && !duplicate){
+
+   const direction = -Math.sign(imb);
+
+   m17.push({
+    model:"M17",
+    start:minute,
+    end:minute+600000,
+    observed,
+    direction,
+    volumeRatio:vr,
+    imbalance:imb,
+    alignment:al,
+    status:"PENDING",
+    decision:null
+   });
+
+   m17Save();
+
+   if(navigator.vibrate){
+    navigator.vibrate([200,100,200]);
+   }
+  }
+
+  const pending = m17.find(r =>
+   r.status === "PENDING" &&
+   observed < r.end
+  );
+
+  if(pending){
+
+   $("m17Signal").textContent =
+    pending.direction === 1
+    ? "模拟预测：上涨"
+    : "模拟预测：下跌";
+
+   $("m17Signal").className =
+    "value " +
+    (pending.direction === 1
+     ? "good" : "bad");
+
+   $("m17Detail").textContent +=
+    " | 当前样本观察中";
+
+  }else{
+
+   $("m17Signal").textContent =
+    "暂无新信号";
+
+   $("m17Signal").className = "value";
+  }
+
+  await m17Settle();
+
+  m17Render();
+
+ }catch(e){
+
+  $("m17Signal").textContent =
+   "检测等待重试";
+
+  $("m17Signal").className = "value warn";
+
+  $("m17Detail").textContent = e.message;
+
+ }finally{
+
+  m17Busy = false;
+ }
+}
+
+async function m17Settle(){
+
+ const now = await serverTime();
+
+ for(const r of m17){
+
+  if(r.status !== "PENDING" ||
+     now < r.end) continue;
+
+  const bars = await api(
+   "/api/v3/klines", {
+    symbol:"ETHUSDT",
+    interval:"1m",
+    startTime:r.start,
+    endTime:r.end-1,
+    limit:10
+   }
+  );
+
+  if(!Array.isArray(bars) ||
+     bars.length !== 10) continue;
+
+  if(!bars.every((b,i)=>
+   Number(b[0]) === r.start+i*60000 &&
+   Number(b[6]) < now
+  )) continue;
+
+  const entry = Number(bars[0][1]);
+  const exit = Number(bars[9][4]);
+
+  if(![entry,exit].every(Number.isFinite) ||
+     entry<=0 || exit<=0) continue;
+
+  r.entry = entry;
+  r.exit = exit;
+
+  const move = Math.sign(exit-entry);
+
+  r.pnl = move === 0
+   ? 0
+   : move === r.direction ? 0.8 : -1;
+
+  r.status = "DONE";
+
+  m17Save();
+ }
+}
+
+function m17Export(){
+
+ const blob = new Blob(
+  [JSON.stringify(m17,null,2)],
+  {type:"application/json"}
+ );
+
+ const url = URL.createObjectURL(blob);
+
+ const a = document.createElement("a");
+
+ a.href = url;
+
+ a.download = "ETH_E10_M17_records.json";
+
+ document.body.appendChild(a);
+
+ a.click();
+
+ a.remove();
+
+ setTimeout(()=>{
+  URL.revokeObjectURL(url);
+ },3000);
+}
+
+let m17LastMinute = -1;
+
+setInterval(()=>{
+
+ if(document.hidden) return;
+
+ const minute = Math.floor(
+  estimatedNow()/60000
+ );
+
+ if(minute !== m17LastMinute &&
+    !m17Busy &&
+    estimatedNow()%60000 >= 3000){
+
+  m17LastMinute = minute;
+
+  m17Run();
+ }
+
+ m17Render();
+
+},1000);
+
+document.addEventListener(
+ "visibilitychange",()=>{
+
+  if(!document.hidden){
+   m17Run();
+  }
+ }
+);
+
+m17Render();
+m17Run();
+
+</script>
 </body>
 </html>
