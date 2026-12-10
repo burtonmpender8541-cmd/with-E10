@@ -1,5 +1,5 @@
 
-const VERSION = "ETH-E10 Observer 1.2";
+const VERSION = "ETH-E10 Observer 1.3";
 
 function json(data, status = 200) {
   return Response.json(data, {
@@ -17,7 +17,7 @@ function authorized(request, env) {
   return Boolean(
     env.UPLOAD_TOKEN &&
     request.headers.get("Authorization") ===
-      "Bearer " + env.UPLOAD_TOKEN
+    "Bearer " + env.UPLOAD_TOKEN
   );
 }
 
@@ -27,9 +27,12 @@ async function initDB(env) {
   }
 
   await env.D8.prepare(`
-    CREATE TABLE IF NOT EXISTS r02_records (
-      start INTEGER PRIMARY KEY,
+    CREATE TABLE IF NOT EXISTS r02_dual_records (
+      id TEXT PRIMARY KEY,
+      track TEXT NOT NULL,
+      signal_minute INTEGER NOT NULL,
       observed INTEGER NOT NULL,
+      start INTEGER NOT NULL,
       end INTEGER NOT NULL,
       direction INTEGER NOT NULL,
       imbalance REAL NOT NULL,
@@ -38,18 +41,27 @@ async function initDB(env) {
       status TEXT NOT NULL,
       entry REAL,
       exit REAL,
+      settled_at INTEGER,
       pnl REAL,
       updated_at TEXT NOT NULL
     )
+  `).run();
+
+  await env.D8.prepare(`
+    CREATE INDEX IF NOT EXISTS idx_r02_dual_track
+    ON r02_dual_records(track, start)
   `).run();
 }
 
 function validate(r) {
   if (!r || typeof r !== "object") return false;
 
+  if (!["A", "B"].includes(r.track)) return false;
+
   const numbers = [
-    r.start,
+    r.signalMinute,
     r.observed,
+    r.start,
     r.end,
     r.direction,
     r.imbalance,
@@ -59,18 +71,46 @@ function validate(r) {
 
   if (!numbers.every(Number.isFinite)) return false;
 
-  if (!Number.isSafeInteger(r.start)) return false;
-  if (r.start % 60000 !== 0) return false;
+  const times = [
+    r.signalMinute,
+    r.observed,
+    r.start,
+    r.end
+  ];
+
+  if (!times.every(Number.isSafeInteger)) return false;
+
+  if (r.signalMinute % 60000 !== 0) return false;
+
+  if (
+    r.observed < r.signalMinute ||
+    r.observed >= r.signalMinute + 60000
+  ) return false;
+
+  if (r.observed > Date.now() + 5000) return false;
+
   if (r.end - r.start !== 600000) return false;
 
-  if (r.start <= r.observed) return false;
-  if (r.start - r.observed > 60000) return false;
-  if (r.observed > Date.now() + 5000) return false;
+  if (r.track === "A") {
+    if (r.start !== r.signalMinute) return false;
+  }
+
+  if (r.track === "B") {
+    if (r.start < r.observed) return false;
+    if (r.start - r.observed > 10000) return false;
+
+    if (!Number.isFinite(r.entry) || r.entry <= 0) {
+      return false;
+    }
+  }
 
   if (![1, -1].includes(r.direction)) return false;
 
-  if (Math.abs(r.imbalance) < 0.2) return false;
-  if (Math.abs(r.imbalance) > 1) return false;
+  if (
+    Math.abs(r.imbalance) < 0.2 ||
+    Math.abs(r.imbalance) > 1
+  ) return false;
+
   if (r.volumeRatio < 2.5) return false;
   if (r.alignment < 1) return false;
 
@@ -78,7 +118,7 @@ function validate(r) {
     return false;
   }
 
-  if (!["PENDING", "DONE"].includes(r.status)) {
+  if (!["PENDING", "DONE", "INVALID"].includes(r.status)) {
     return false;
   }
 
@@ -90,7 +130,23 @@ function validate(r) {
     }
 
     if (r.entry <= 0 || r.exit <= 0) return false;
+
+    if (!Number.isSafeInteger(r.settledAt)) return false;
+
+    if (r.settledAt < r.end) return false;
+
+    if (r.settledAt > Date.now() + 5000) return false;
+
+    if (
+      r.track === "B" &&
+      r.settledAt - r.end > 5000
+    ) return false;
   }
+
+  if (
+    r.status === "INVALID" &&
+    Date.now() < r.end
+  ) return false;
 
   return true;
 }
@@ -106,13 +162,11 @@ async function upload(request, env) {
 
   if (body.records.length > 100) {
     return json({
-      error: "Maximum 100 records per request"
+      error: "Maximum 100 records"
     }, 400);
   }
 
-  const records = body.records;
-
-  if (!records.every(validate)) {
+  if (!body.records.every(validate)) {
     return json({
       error: "Invalid research record"
     }, 400);
@@ -122,15 +176,24 @@ async function upload(request, env) {
 
   const statements = [];
 
-  for (const r of records) {
+  for (const r of body.records) {
+    const id = r.track + ":" + r.signalMinute;
+
     let pnl = null;
-    let entry = null;
-    let exit = null;
+
+    const entry = Number.isFinite(r.entry)
+      ? r.entry
+      : null;
+
+    const exit = r.status === "DONE"
+      ? r.exit
+      : null;
+
+    const settledAt = r.status === "DONE"
+      ? r.settledAt
+      : null;
 
     if (r.status === "DONE") {
-      entry = r.entry;
-      exit = r.exit;
-
       const move = Math.sign(exit - entry);
 
       pnl = move === 0
@@ -142,9 +205,12 @@ async function upload(request, env) {
 
     statements.push(
       env.D8.prepare(`
-        INSERT INTO r02_records (
-          start,
+        INSERT INTO r02_dual_records (
+          id,
+          track,
+          signal_minute,
           observed,
+          start,
           end,
           direction,
           imbalance,
@@ -153,28 +219,42 @@ async function upload(request, env) {
           status,
           entry,
           exit,
+          settled_at,
           pnl,
           updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (
+          ?, ?, ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?, ?, ?
+        )
 
-        ON CONFLICT(start) DO UPDATE SET
+        ON CONFLICT(id) DO UPDATE SET
           status = excluded.status,
           entry = excluded.entry,
           exit = excluded.exit,
+          settled_at = excluded.settled_at,
           pnl = excluded.pnl,
           updated_at = excluded.updated_at
 
-        WHERE r02_records.status = 'PENDING'
-          AND excluded.status = 'DONE'
-          AND r02_records.direction = excluded.direction
-          AND r02_records.observed = excluded.observed
-          AND r02_records.imbalance = excluded.imbalance
-          AND r02_records.volume_ratio = excluded.volume_ratio
-          AND r02_records.alignment = excluded.alignment
+        WHERE r02_dual_records.status = 'PENDING'
+          AND excluded.status IN ('DONE', 'INVALID')
+          AND r02_dual_records.direction = excluded.direction
+          AND r02_dual_records.observed = excluded.observed
+          AND r02_dual_records.start = excluded.start
+          AND r02_dual_records.end = excluded.end
+          AND r02_dual_records.imbalance = excluded.imbalance
+          AND r02_dual_records.volume_ratio = excluded.volume_ratio
+          AND r02_dual_records.alignment = excluded.alignment
+          AND (
+            r02_dual_records.track = 'A'
+            OR r02_dual_records.entry = excluded.entry
+          )
       `).bind(
-        r.start,
+        id,
+        r.track,
+        r.signalMinute,
         r.observed,
+        r.start,
         r.end,
         r.direction,
         r.imbalance,
@@ -183,6 +263,7 @@ async function upload(request, env) {
         r.status,
         entry,
         exit,
+        settledAt,
         pnl,
         new Date().toISOString()
       )
@@ -195,23 +276,17 @@ async function upload(request, env) {
 
   return json({
     status: "ok",
-    received: records.length,
+    received: body.records.length,
     version: VERSION
   });
 }
 
-async function getStats(env) {
-  await initDB(env);
+function calculateStats(records) {
+  const sorted = [...records].sort(
+    (a, b) => a.start - b.start
+  );
 
-  const result = await env.D8.prepare(`
-    SELECT *
-    FROM r02_records
-    ORDER BY start ASC
-  `).all();
-
-  const records = result.results || [];
-
-  const done = records.filter(
+  const done = sorted.filter(
     r => r.status === "DONE"
   );
 
@@ -224,10 +299,10 @@ async function getStats(env) {
   let maxDrawdown = 0;
   let lossStreak = 0;
   let maxLossStreak = 0;
-  let overlapCount = 0;
   let previousEnd = 0;
+  let overlapCount = 0;
 
-  for (const r of records) {
+  for (const r of sorted) {
     if (r.start < previousEnd) overlapCount++;
     previousEnd = Math.max(previousEnd, r.end);
   }
@@ -252,28 +327,93 @@ async function getStats(env) {
   }
 
   return {
+    total: sorted.length,
+    settled: done.length,
+
+    pending: sorted.filter(
+      r => r.status === "PENDING"
+    ).length,
+
+    invalid: sorted.filter(
+      r => r.status === "INVALID"
+    ).length,
+
+    wins,
+    losses,
+    ties,
+
+    winRate: wins + losses
+      ? wins / (wins + losses)
+      : null,
+
+    profit: Number(equity.toFixed(4)),
+
+    expectation: done.length
+      ? Number((equity / done.length).toFixed(6))
+      : null,
+
+    maxDrawdown: Number(maxDrawdown.toFixed(4)),
+    maxLossStreak,
+    overlapCount,
+
+    recent: sorted.slice(-20).reverse()
+  };
+}
+
+async function getStats(env) {
+  await initDB(env);
+
+  const result = await env.D8.prepare(`
+    SELECT *
+    FROM r02_dual_records
+    ORDER BY start ASC
+  `).all();
+
+  const records = result.results || [];
+
+  const a = records.filter(r => r.track === "A");
+  const b = records.filter(r => r.track === "B");
+
+  let legacy = [];
+
+  const oldTable = await env.D8.prepare(`
+    SELECT name
+    FROM sqlite_master
+    WHERE type = 'table'
+      AND name = 'r02_records'
+  `).first();
+
+  if (oldTable) {
+    const old = await env.D8.prepare(`
+      SELECT *
+      FROM r02_records
+      ORDER BY start ASC
+    `).all();
+
+    legacy = old.results || [];
+  }
+
+  return {
     project: VERSION,
     mode: "research-only",
     model: "R02",
     source: "client-reported spot simulation",
-    entryDelayMinutes: 1,
-    total: records.length,
-    settled: done.length,
-    pending: records.length - done.length,
-    wins,
-    losses,
-    ties,
-    winRate: wins + losses
-      ? wins / (wins + losses)
-      : null,
-    profit: Number(equity.toFixed(4)),
-    expectation: done.length
-      ? Number((equity / done.length).toFixed(6))
-      : null,
-    maxDrawdown: Number(maxDrawdown.toFixed(4)),
-    maxLossStreak,
-    overlapCount,
-    recent: records.slice(-20).reverse()
+
+    trackA: {
+      description: "Theoretical minute-open benchmark",
+      ...calculateStats(a)
+    },
+
+    trackB: {
+      description: "Prospective spot-price observation",
+      settlementToleranceMs: 5000,
+      ...calculateStats(b)
+    },
+
+    legacy: {
+      description: "Previous one-minute-delay simulation",
+      ...calculateStats(legacy)
+    }
   };
 }
 
@@ -282,7 +422,7 @@ async function health(env) {
 
   const result = await env.D8.prepare(`
     SELECT COUNT(*) AS total
-    FROM r02_records
+    FROM r02_dual_records
   `).first();
 
   return {
@@ -290,6 +430,22 @@ async function health(env) {
     status: "ok",
     mode: "research-only",
     checkedAt: new Date().toISOString(),
+
+    model: {
+      name: "R02",
+      windowMinutes: 15,
+      volumeBaselineMinutes: 1440,
+      volumeRatio: 2.5,
+      imbalance: 0.2,
+      alignment: 1,
+      holdingSeconds: 600
+    },
+
+    tracks: {
+      A: "theoretical",
+      B: "prospective-spot",
+      legacy: "preserved"
+    },
 
     market: {
       status: "client-side",
@@ -328,8 +484,10 @@ export default {
 
       if (
         request.method === "GET" &&
-        (url.pathname === "/" ||
-         url.pathname === "/health")
+        (
+          url.pathname === "/" ||
+          url.pathname === "/health"
+        )
       ) {
         return json(await health(env));
       }
@@ -374,7 +532,7 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
-    // 云端行情接口暂时停用。
-    // 保留定时触发器，不再反复请求403接口。
+    // Cloud market requests remain disabled.
+    // Research-only client synchronization.
   }
 };
