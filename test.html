@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport"
+content="width=device-width,initial-scale=1">
+<title>V4.5 行情接口测试</title>
+<style>
+body{
+ background:#0b1220;
+ color:white;
+ padding:20px;
+ font-family:system-ui;
+}
+pre{
+ white-space:pre-wrap;
+ overflow-wrap:anywhere;
+ background:#172235;
+ padding:16px;
+ border-radius:12px;
+}
+</style>
+</head>
+<body>
+<h2>ETH-E10 V4.5</h2>
+<p>公开行情接口测试</p>
+<pre id="result">正在检测...</pre>
+<script>
+const urls={
+ SPOT:"https://data-api.binance.vision/api/v3/klines?symbol=ETHUSDT&interval=1m&limit=3",
+ FUTURES:"https://fapi.binance.com/fapi/v1/klines?symbol=ETHUSDT&interval=1m&limit=3",
+ INDEX:"https://fapi.binance.com/fapi/v1/indexPriceKlines?pair=ETHUSDT&interval=1m&limit=3"
+};
+
+async function test(){
+ const results={};
+
+ await Promise.all(
+  Object.entries(urls).map(async ([name,url])=>{
+   const start=Date.now();
+   const controller=new AbortController();
+   const timer=setTimeout(
+    ()=>controller.abort(),10000
+   );
+
+   try{
+    const r=await fetch(url,{
+     cache:"no-store",
+     signal:controller.signal
+    });
+
+    const data=await r.json();
+
+    results[name]={
+     status:r.status,
+     ok:r.ok&&Array.isArray(data)
+        &&data.length===3,
+     latency_ms:Date.now()-start,
+     sample:data
+    };
+   }catch(e){
+    results[name]={
+     ok:false,
+     error:e.message
+    };
+   }finally{
+    clearTimeout(timer);
+   }
+
+   document.getElementById("result")
+    .textContent=JSON.stringify(
+     results,null,2
+    );
+  })
+ );
+}
+test();
+</script>
+</body>
+</html>
