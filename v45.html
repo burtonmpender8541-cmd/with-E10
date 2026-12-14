@@ -1,0 +1,509 @@
+
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ETH-E10 V4.5A</title>
+<style>
+*{box-sizing:border-box}
+body{
+background:#0b1220;color:#f1f5f9;
+font-family:-apple-system,sans-serif;
+margin:0;padding:16px
+}
+h1{font-size:26px;margin-bottom:6px}
+h3{margin-top:0}
+.card{
+background:#172235;border-radius:16px;
+padding:18px;margin:14px 0
+}
+.label{color:#94a3b8;font-size:13px}
+.value{font-size:28px;font-weight:bold;margin:8px 0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.green{color:#4ade80}
+.red{color:#fb7185}
+.yellow{color:#fbbf24}
+.small{font-size:12px;color:#94a3b8;line-height:1.7}
+button{
+border:0;border-radius:10px;padding:13px;
+background:#2563eb;color:white;font-size:15px;
+width:100%;margin:5px 0
+}
+.secondary{background:#334155}
+table{width:100%;font-size:12px;border-collapse:collapse}
+td,th{padding:10px 3px;text-align:left;border-bottom:1px solid #334155}
+.bar{height:7px;background:#334155;border-radius:8px;overflow:hidden;margin:8px 0 16px}
+.fill{height:100%;background:#38bdf8}
+</style>
+</head>
+<body>
+
+<h1>ETH-E10 V4.5A</h1>
+<div class="small">现货模拟研究 · M22 / C10</div>
+
+<div class="card">
+<div class="label">系统状态</div>
+<div id="status" class="yellow">正在连接行情</div>
+<div class="value" id="price">--</div>
+<div class="small" id="updated">等待数据</div>
+<div class="small" id="latency"></div>
+</div>
+
+<div class="card">
+<h3>市场状态</h3>
+<div class="label">15分钟主动成交失衡 / 阈值 0.20</div>
+<div class="value" id="flow">--</div>
+<div class="bar"><div class="fill" id="flowBar"></div></div>
+
+<div class="label">相对成交量 / 阈值 1.75</div>
+<div class="value" id="rvol">--</div>
+<div class="bar"><div class="fill" id="volBar"></div></div>
+
+<div class="label">量价方向一致性 / 阈值 0.75</div>
+<div class="value" id="align">--</div>
+<div class="bar"><div class="fill" id="alignBar"></div></div>
+
+<div class="label">RSI30 / C10阈值 59.5005</div>
+<div class="value" id="rsi">--</div>
+</div>
+
+<div class="grid">
+<div class="card">
+<h3>M22</h3>
+<div class="value" id="signalM22">等待</div>
+<div class="small" id="detailM22"></div>
+</div>
+<div class="card">
+<h3>C10</h3>
+<div class="value" id="signalC10">等待</div>
+<div class="small" id="detailC10"></div>
+</div>
+</div>
+
+<div class="card">
+<h3>模拟研究统计</h3>
+<div id="stats"></div>
+<div class="small">
+假设胜局收益+0.8U，负局-1U，平局0U。
+两个模型独立统计，不合并为独立交易样本。
+</div>
+</div>
+
+<div class="card">
+<h3>最近研究记录</h3>
+<div style="overflow-x:auto">
+<table>
+<thead>
+<tr>
+<th>时间</th><th>模型</th><th>方向</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody id="records"></tbody>
+</table>
+</div>
+</div>
+
+<div class="card">
+<button onclick="exportCSV()">导出全部研究记录 CSV</button>
+<button class="secondary" onclick="refresh()">立即刷新</button>
+<div class="small">
+本页面仅用于模拟研究。<br>
+现货价格不等同于事件合约指数价格。<br>
+关闭网页或手机锁屏可能中断采集。<br>
+请定期导出CSV，防止浏览器清理数据。
+</div>
+</div>
+
+<script>
+const API="https://data-api.binance.vision";
+const KEY="ETH_E10_V45A_RECORDS_V1";
+const RSI_THRESHOLD=59.50053809439956;
+const MODELS=["M22","C10"];
+const MINUTE=60000;
+
+let records=[];
+let busy=false;
+let lastMinute=null;
+
+try{
+records=JSON.parse(localStorage.getItem(KEY)||"[]");
+if(!Array.isArray(records))records=[];
+}catch(e){records=[]}
+
+function el(id){return document.getElementById(id)}
+
+function save(){
+try{
+localStorage.setItem(KEY,JSON.stringify(records));
+}catch(e){
+el("status").textContent="本地存储失败，请导出记录";
+}
+}
+
+function sum(a){
+return a.reduce((x,y)=>x+y,0)
+}
+
+function fmt(x,n=2){
+return Number.isFinite(x)?x.toFixed(n):"--"
+}
+
+function timeText(t){
+return new Date(t).toLocaleString("zh-CN",{
+hour12:false
+})
+}
+
+async function get(path){
+const controller=new AbortController();
+const timer=setTimeout(()=>controller.abort(),12000);
+try{
+const response=await fetch(API+path,{
+cache:"no-store",
+signal:controller.signal
+});
+if(!response.ok)throw new Error("HTTP "+response.status);
+return await response.json();
+}finally{clearTimeout(timer)}
+}
+
+function parseBars(raw){
+return raw.map(k=>({
+t:Number(k[0]),
+o:Number(k[1]),
+h:Number(k[2]),
+l:Number(k[3]),
+c:Number(k[4]),
+v:Number(k[5]),
+end:Number(k[6]),
+buy:Number(k[9])
+}))
+}
+
+function rsiWilder(bars,n){
+let gain=0,loss=0;
+let initialized=false;
+for(let i=1;i<bars.length;i++){
+const d=bars[i].c-bars[i-1].c;
+const g=Math.max(d,0);
+const l=Math.max(-d,0);
+if(!initialized){
+gain=g;loss=l;initialized=true
+}else{
+gain=gain*(1-1/n)+g/n;
+loss=loss*(1-1/n)+l/n
+}
+}
+return gain+loss>0?100*gain/(gain+loss):NaN
+}
+
+function calculate(bars){
+const recent=bars.slice(-15);
+const base=bars.slice(-45,-15);
+const volume=sum(recent.map(b=>b.v));
+const buy=sum(recent.map(b=>b.buy));
+const normal=sum(base.map(b=>b.v))/30*15;
+
+const flow=volume>0?(2*buy-volume)/volume:NaN;
+const rvol=normal>0?volume/normal:NaN;
+
+const ret=Math.log(recent[14].c)-
+Math.log(recent[0].o);
+
+let variance=0;
+for(let i=bars.length-15;i<bars.length;i++){
+const r=Math.log(bars[i].c)-
+Math.log(bars[i-1].c);
+variance+=r*r
+}
+
+const norm=variance>0?ret/Math.sqrt(variance):NaN;
+const align=Math.sign(flow)*norm;
+const rsi=rsiWilder(bars,30);
+
+const m22=
+Math.abs(flow)>=0.2 &&
+rvol>=1.75 &&
+align>=0.75
+?-Math.sign(flow):0;
+
+const c10=m22===-1 && rsi>=RSI_THRESHOLD
+?-1:0;
+
+return {flow,rvol,align,rsi,m22,c10}
+}
+
+function bar(id,value){
+el(id).style.width=
+Math.max(0,Math.min(100,value*100))+"%"
+}
+
+function displayFeatures(f){
+el("flow").textContent=fmt(f.flow,4);
+el("rvol").textContent=fmt(f.rvol,3)+"x";
+el("align").textContent=fmt(f.align,3);
+el("rsi").textContent=fmt(f.rsi,3);
+bar("flowBar",Math.abs(f.flow)/0.2);
+bar("volBar",f.rvol/1.75);
+bar("alignBar",f.align/0.75)
+}
+
+function directionText(d){
+return d===1?"UP":d===-1?"DOWN":"等待"
+}
+
+function displaySignal(model,d){
+const target=el("signal"+model);
+target.textContent=directionText(d);
+target.className="value "+
+(d===1?"green":d===-1?"red":"yellow");
+
+const pending=records.find(r=>
+r.model===model && r.result==="PENDING");
+
+el("detail"+model).textContent=pending
+?"已有模拟记录待结算"
+:d?"当前条件满足":"当前条件未满足"
+}
+
+function addSignal(model,d,f,minute,quote,now){
+if(!d)return;
+
+if(records.some(r=>
+r.model===model &&
+r.signalMinute===minute))return;
+
+const previous=records
+.filter(r=>r.model===model)
+.sort((a,b)=>b.entryTime-a.entryTime)[0];
+
+if(previous && now<previous.expiry)return;
+
+records.push({
+id:model+"_"+minute,
+model:model,
+signalMinute:minute,
+entryTime:now,
+entryPrice:quote,
+expiry:now+600000,
+direction:d,
+flow:f.flow,
+rvol:f.rvol,
+alignment:f.align,
+rsi:f.rsi,
+exitTime:null,
+exitPrice:null,
+pnl:null,
+result:"PENDING",
+source:"SPOT_PROXY"
+});
+
+save()
+}
+
+function settle(quote,now){
+let changed=false;
+for(const r of records){
+if(r.result!=="PENDING"||now<r.expiry)continue;
+
+r.exitTime=now;
+const delay=now-r.expiry;
+
+if(delay>15000){
+r.result="MISSED";
+r.pnl=null
+}else{
+r.exitPrice=quote;
+const outcome=Math.sign(quote-r.entryPrice)*r.direction;
+r.result=outcome>0?"WIN":outcome<0?"LOSS":"TIE";
+r.pnl=outcome>0?0.8:outcome<0?-1:0
+}
+changed=true
+}
+if(changed)save()
+}
+
+function render(){
+let html="";
+for(const model of MODELS){
+const all=records.filter(r=>r.model===model);
+const valid=all.filter(r=>["WIN","LOSS","TIE"].includes(r.result));
+const wins=valid.filter(r=>r.result==="WIN").length;
+const losses=valid.filter(r=>r.result==="LOSS").length;
+const ties=valid.filter(r=>r.result==="TIE").length;
+const missed=all.filter(r=>r.result==="MISSED").length;
+const pending=all.filter(r=>r.result==="PENDING").length;
+const pnl=sum(valid.map(r=>r.pnl));
+
+html+=`
+<div style="margin-bottom:18px">
+<strong>${model}</strong>
+<div class="grid">
+<div>
+<div class="label">模拟胜率</div>
+<div class="value">${valid.length?fmt(wins/valid.length*100)+"%":"--"}</div>
+</div>
+<div>
+<div class="label">每1U模拟期望</div>
+<div class="value">${valid.length?fmt(pnl/valid.length,4):"--"}</div>
+</div>
+</div>
+<div class="small">
+有效 ${valid.length} 笔 |
+胜 ${wins} | 负 ${losses} | 平 ${ties}<br>
+待结算 ${pending} | 错过结算 ${missed}<br>
+累计模拟盈亏 ${fmt(pnl)} U
+</div>
+</div>`
+}
+
+el("stats").innerHTML=html;
+
+const labels={
+WIN:"胜",LOSS:"负",TIE:"平",
+PENDING:"待结算",MISSED:"错过"
+};
+
+el("records").innerHTML=records
+.slice().reverse().slice(0,30)
+.map(r=>`
+<tr>
+<td>${timeText(r.entryTime)}</td>
+<td>${r.model}</td>
+<td>${directionText(r.direction)}</td>
+<td class="${r.result==="WIN"?"green":r.result==="LOSS"?"red":"yellow"}">
+${labels[r.result]||r.result}
+</td>
+</tr>`).join("")
+}
+
+async function refresh(){
+if(busy)return;
+busy=true;
+
+try{
+const started=Date.now();
+
+const quoteData=await get(
+"/api/v3/ticker/price?symbol=ETHUSDT"
+);
+
+const now=Date.now();
+const quote=Number(quoteData.price);
+
+if(!Number.isFinite(quote)||quote<=0)
+throw new Error("无效价格");
+
+el("price").textContent="$"+fmt(quote);
+el("updated").textContent=timeText(now);
+el("latency").textContent=
+"现货请求耗时 "+(now-started)+" ms";
+
+settle(quote,now);
+
+const minute=Math.floor(now/MINUTE)*MINUTE;
+
+if(lastMinute!==minute){
+const raw=await get(
+"/api/v3/klines?symbol=ETHUSDT&interval=1m&limit=1000"
+);
+
+const bars=parseBars(raw)
+.filter(b=>b.end<minute);
+
+if(bars.length<900)
+throw new Error("历史K线不足");
+
+if(bars[bars.length-1].t!==minute-MINUTE)
+throw new Error("最新完整K线尚未到达");
+
+for(let i=1;i<bars.length;i++){
+if(bars[i].t-bars[i-1].t!==MINUTE)
+throw new Error("K线存在缺口")
+}
+
+const f=calculate(bars);
+
+if(!Object.values(f).every(Number.isFinite))
+throw new Error("特征数据异常");
+
+displayFeatures(f);
+displaySignal("M22",f.m22);
+displaySignal("C10",f.c10);
+
+const latest=await get(
+"/api/v3/ticker/price?symbol=ETHUSDT"
+);
+
+const entryTime=Date.now();
+const entryPrice=Number(latest.price);
+
+if(!Number.isFinite(entryPrice)||entryPrice<=0)
+throw new Error("模拟入场价格异常");
+
+if(entryTime-minute<=20000){
+addSignal("M22",f.m22,f,minute,entryPrice,entryTime);
+addSignal("C10",f.c10,f,minute,entryPrice,entryTime);
+el("status").textContent="行情正常 · 模拟研究中"
+}else{
+el("status").textContent="行情正常 · 本分钟信号已过时"
+}
+
+lastMinute=minute
+}else{
+el("status").textContent="行情正常 · 模拟研究中"
+}
+
+el("status").className="green";
+render()
+
+}catch(e){
+el("status").textContent="行情异常："+e.message;
+el("status").className="red";
+render()
+}finally{
+busy=false
+}
+}
+
+function exportCSV(){
+const cols=[
+"id","model","signalMinute","entryTime",
+"entryPrice","expiry","direction","flow",
+"rvol","alignment","rsi","exitTime",
+"exitPrice","pnl","result","source"
+];
+
+const rows=[cols.join(",")];
+
+for(const r of records){
+rows.push(cols.map(c=>r[c]??"").join(","))
+}
+
+const blob=new Blob(
+["\uFEFF"+rows.join("\n")],
+{type:"text/csv;charset=utf-8"}
+);
+
+const url=URL.createObjectURL(blob);
+const a=document.createElement("a");
+a.href=url;
+a.download="ETH_E10_V45A_"+Date.now()+".csv";
+document.body.appendChild(a);
+a.click();
+a.remove();
+setTimeout(()=>URL.revokeObjectURL(url),10000)
+}
+
+render();
+refresh();
+setInterval(refresh,5000);
+
+document.addEventListener("visibilitychange",()=>{
+if(!document.hidden)refresh()
+});
+</script>
+</body>
+</html>
