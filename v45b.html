@@ -914,5 +914,237 @@ setInterval(()=>{
 setInterval(recover,30000);
 
 </script>
+ 
+<script>
+(function(){
+
+ let audioCtx=null;
+ let soundEnabled=false;
+ let alertTimer=null;
+ let pendingAlerts=[];
+ let batchTimer=null;
+
+ // 创建提醒控制区域
+ const panel=document.createElement("div");
+ panel.className="card";
+
+ panel.innerHTML=`
+  <h3>声音提醒</h3>
+  <button id="enableSound">🔔 开启声音提醒</button>
+  <button id="testSound" class="secondary">
+   测试提示音
+  </button>
+  <div id="soundStatus" class="small yellow">
+   尚未开启声音
+  </div>
+  <div id="signalAlert" style="
+   display:none;
+   margin-top:15px;
+   padding:20px;
+   border-radius:12px;
+   text-align:center;
+   font-size:25px;
+   font-weight:bold;
+  "></div>
+ `;
+
+ document.querySelector("h1")
+  .insertAdjacentElement("afterend",panel);
+
+ async function enableAudio(){
+
+  const AudioClass=
+   window.AudioContext ||
+   window.webkitAudioContext;
+
+  if(!AudioClass){
+   throw new Error("浏览器不支持音频");
+  }
+
+  if(!audioCtx){
+   audioCtx=new AudioClass();
+  }
+
+  await audioCtx.resume();
+
+  if(audioCtx.state!=="running"){
+   throw new Error("音频尚未激活");
+  }
+
+  soundEnabled=true;
+
+  $("enableSound").textContent=
+   "🔕 关闭声音提醒";
+
+  $("soundStatus").textContent=
+   "声音已开启，请保持网页亮屏";
+
+  $("soundStatus").className="small green";
+ }
+
+ function playBeep(count){
+
+  if(!soundEnabled || !audioCtx)return;
+
+  if(audioCtx.state!=="running"){
+   $("soundStatus").textContent=
+    "音频已暂停，请重新开启";
+   $("soundStatus").className="small yellow";
+   return;
+  }
+
+  const start=audioCtx.currentTime+0.05;
+
+  for(let i=0;i<count;i++){
+
+   const oscillator=audioCtx.createOscillator();
+   const gain=audioCtx.createGain();
+
+   const t=start+i*0.42;
+
+   oscillator.type="sine";
+   oscillator.frequency.value=1050;
+
+   gain.gain.setValueAtTime(0.001,t);
+
+   gain.gain.exponentialRampToValueAtTime(
+    0.65,t+0.025
+   );
+
+   gain.gain.exponentialRampToValueAtTime(
+    0.001,t+0.25
+   );
+
+   oscillator.connect(gain);
+   gain.connect(audioCtx.destination);
+
+   oscillator.start(t);
+   oscillator.stop(t+0.28);
+  }
+ }
+
+ $("enableSound").onclick=async function(){
+
+  if(soundEnabled &&
+     audioCtx &&
+     audioCtx.state==="running"){
+
+   soundEnabled=false;
+
+   this.textContent="🔔 开启声音提醒";
+
+   $("soundStatus").textContent="声音已关闭";
+   $("soundStatus").className="small yellow";
+
+   return;
+  }
+
+  try{
+   await enableAudio();
+   playBeep(1);
+  }catch(e){
+   $("soundStatus").textContent=e.message;
+  }
+ };
+
+ $("testSound").onclick=async function(){
+
+  try{
+   await enableAudio();
+   playBeep(3);
+  }catch(e){
+   $("soundStatus").textContent=e.message;
+  }
+ };
+
+ function showAlert(items){
+
+  if(!items.length)return;
+
+  const models=items.map(x=>x.model);
+
+  const direction=items[0].direction;
+
+  const both=
+   models.includes("M22") &&
+   models.includes("C10");
+
+  const count=both?5:
+   models.includes("C10")?3:2;
+
+  const box=$("signalAlert");
+
+  box.style.display="block";
+
+  box.style.background=
+   direction===1?"#14532d":"#881337";
+
+  box.style.color="#ffffff";
+
+  box.textContent=
+   models.join(" + ")+" | "+
+   (direction===1?"↑ UP":"↓ DOWN");
+
+  const detail=document.createElement("div");
+
+  detail.style.fontSize="14px";
+  detail.style.marginTop="10px";
+
+  detail.textContent=
+   "新模拟信号 | "+
+   timeText(items[0].entryTime)+
+   " | $"+fmt(items[0].entryPrice);
+
+  box.appendChild(detail);
+
+  playBeep(count);
+
+  clearTimeout(alertTimer);
+
+  alertTimer=setTimeout(()=>{
+   box.style.display="none";
+  },30000);
+ }
+
+ // 保留原始信号函数
+ const originalAddSignal=addSignal;
+
+ // 仅在成功创建新模拟记录后提醒
+ addSignal=function(model,d,f,minute,q){
+
+  const id=model+"_"+minute;
+
+  const existed=records.has(id);
+
+  originalAddSignal(
+   model,d,f,minute,q
+  );
+
+  if(existed ||
+     !records.has(id) ||
+     !storageOK)return;
+
+  const record=records.get(id);
+
+  if(record.result!=="PENDING")return;
+
+  pendingAlerts.push(record);
+
+  clearTimeout(batchTimer);
+
+  batchTimer=setTimeout(()=>{
+
+   const items=pendingAlerts.slice();
+
+   pendingAlerts=[];
+
+   showAlert(items);
+
+  },150);
+ };
+
+})();
+</script>
+
 </body>
 </html>
