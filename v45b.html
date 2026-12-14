@@ -1,0 +1,918 @@
+
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ETH-E10 V4.5B</title>
+<style>
+*{box-sizing:border-box}
+body{
+ background:#0b1220;color:#f1f5f9;
+ font-family:-apple-system,sans-serif;
+ margin:0;padding:16px
+}
+h1{font-size:26px;margin-bottom:5px}
+h3{margin-top:0}
+.card{
+ background:#172235;border-radius:16px;
+ padding:18px;margin:14px 0
+}
+.label{color:#94a3b8;font-size:13px}
+.value{font-size:26px;font-weight:bold;margin:8px 0}
+.small{color:#94a3b8;font-size:12px;line-height:1.8}
+.green{color:#4ade80}
+.red{color:#fb7185}
+.yellow{color:#fbbf24}
+.grid{
+ display:grid;grid-template-columns:1fr 1fr;
+ gap:12px
+}
+button{
+ background:#2563eb;color:white;border:0;
+ border-radius:12px;width:100%;
+ padding:14px;font-size:15px;margin:6px 0
+}
+.secondary{background:#334155}
+.record{
+ padding:12px 0;border-bottom:1px solid #334155;
+ font-size:13px;line-height:1.8
+}
+</style>
+</head>
+<body>
+
+<h1>ETH-E10 V4.5B</h1>
+<div class="small">
+ M22 / C10 · 零资金模拟研究
+</div>
+
+<div class="card">
+ <div class="label">行情状态</div>
+ <div id="status" class="yellow">初始化</div>
+ <div id="price" class="value">--</div>
+ <div id="updated" class="small"></div>
+ <div id="storage" class="small"></div>
+</div>
+
+<div class="card">
+ <h3>市场特征</h3>
+ <div class="label">主动成交失衡 / 0.20</div>
+ <div id="flow" class="value">--</div>
+
+ <div class="label">相对成交量 / 1.75</div>
+ <div id="rvol" class="value">--</div>
+
+ <div class="label">量价方向一致性 / 0.75</div>
+ <div id="align" class="value">--</div>
+
+ <div class="label">RSI30 / 59.5005</div>
+ <div id="rsi" class="value">--</div>
+
+ <div id="featureTime" class="small"></div>
+</div>
+
+<div class="grid">
+ <div class="card">
+  <h3>M22</h3>
+  <div id="m22" class="value">等待</div>
+ </div>
+ <div class="card">
+  <h3>C10</h3>
+  <div id="c10" class="value">等待</div>
+ </div>
+</div>
+
+<div class="card">
+ <h3>正常模拟结算</h3>
+ <div id="stats"></div>
+</div>
+
+<div class="card">
+ <h3>历史补查结算</h3>
+ <div id="recovered"></div>
+ <div class="small">
+  补查使用到期分钟开盘价，
+  不计入正常模拟胜率。
+ </div>
+</div>
+
+<div class="card">
+ <h3>研究记录</h3>
+ <div id="history">暂无记录</div>
+</div>
+
+<div class="card">
+ <h3>运行日志</h3>
+ <div id="logs"></div>
+</div>
+
+<div class="card">
+ <button onclick="exportCSV()">导出全部CSV</button>
+ <button onclick="exportJSON()">导出JSON备份</button>
+ <button class="secondary" onclick="refreshAll()">
+  手动刷新
+ </button>
+ <div class="small">
+  本程序不连接交易账户。<br>
+  现货价格仅为结算代理。<br>
+  锁屏或切换应用可能中断采集。<br>
+  请定期导出备份。
+ </div>
+</div>
+
+<script>
+const API="https://data-api.binance.vision";
+const PREFIX="ETH_E10_V45B_RECORD_";
+const BACKUP="ETH_E10_V45B_BACKUP_";
+const OLD_KEY="ETH_E10_V45A_RECORDS_V1";
+const RSI_THRESHOLD=59.50053809439956;
+const MODELS=["M22","C10"];
+const MINUTE=60000;
+
+const $=id=>document.getElementById(id);
+const sum=a=>a.reduce((x,y)=>x+y,0);
+
+let records=new Map();
+let logs=[];
+let storageOK=true;
+let signalBusy=false;
+let quoteBusy=false;
+let recoveryBusy=false;
+let lastMinute=-1;
+let clockOffset=0;
+let clockReady=false;
+
+function fmt(v,n=2){
+ return Number.isFinite(v)?v.toFixed(n):"--";
+}
+
+function timeText(t){
+ return new Date(t).toLocaleString("zh-CN",{
+  timeZone:"Asia/Shanghai",
+  hour12:false
+ });
+}
+
+function now(){
+ return Date.now()+clockOffset;
+}
+
+function log(message){
+ logs.unshift(timeText(Date.now())+" | "+message);
+ logs=logs.slice(0,30);
+
+ $("logs").replaceChildren();
+
+ for(const line of logs){
+  const div=document.createElement("div");
+  div.className="record";
+  div.textContent=line;
+  $("logs").appendChild(div);
+ }
+}
+
+function list(){
+ return Array.from(records.values())
+  .sort((a,b)=>a.entryTime-b.entryTime);
+}
+
+function validRecord(r){
+ return r &&
+ typeof r.id==="string" &&
+ MODELS.includes(r.model) &&
+ Number.isFinite(r.entryTime) &&
+ Number.isFinite(r.entryPrice) &&
+ r.entryPrice>0 &&
+ Number.isFinite(r.expiry) &&
+ [1,-1].includes(r.direction);
+}
+
+function merge(r){
+ if(!validRecord(r))return;
+
+ const old=records.get(r.id);
+
+ if(!old ||
+ (r.updatedAt||0)>(old.updatedAt||0) ||
+ ((r.updatedAt||0)===(old.updatedAt||0) &&
+ old.result==="PENDING" &&
+ r.result!=="PENDING")){
+  records.set(r.id,r);
+ }
+}
+
+function load(){
+ try{
+  for(let i=0;i<localStorage.length;i++){
+   const key=localStorage.key(i);
+
+   if(!key ||
+      (!key.startsWith(PREFIX) &&
+       !key.startsWith(BACKUP)))continue;
+
+   try{
+    merge(JSON.parse(localStorage.getItem(key)));
+   }catch(e){
+    log("发现无法读取的记录："+key);
+   }
+  }
+
+  const old=JSON.parse(
+   localStorage.getItem(OLD_KEY)||"[]"
+  );
+
+  if(Array.isArray(old)){
+   for(const r of old){
+    if(validRecord(r)&&!records.has(r.id)){
+     const migrated={
+      ...r,
+      version:"V45A",
+      settlementType:"LEGACY",
+      updatedAt:Date.now()
+     };
+
+     persist(migrated);
+    }
+   }
+  }
+
+  const testKey="ETH_E10_STORAGE_TEST";
+  localStorage.setItem(testKey,"OK");
+
+  if(localStorage.getItem(testKey)!=="OK"){
+   throw new Error("存储校验失败");
+  }
+
+  localStorage.removeItem(testKey);
+
+ }catch(e){
+  storageOK=false;
+  log("存储异常："+e.message);
+ }
+
+ storageStatus();
+}
+
+function storageStatus(){
+ $("storage").textContent=
+  (storageOK?"本地存储正常":"存储异常，请立即导出")+
+  " | 已恢复 "+records.size+" 条记录";
+
+ $("storage").className=
+  storageOK?"small green":"small red";
+}
+
+function persist(r){
+ r.updatedAt=Date.now();
+
+ records.set(r.id,r);
+
+ try{
+  const text=JSON.stringify(r);
+
+  localStorage.setItem(BACKUP+r.id,text);
+  localStorage.setItem(PREFIX+r.id,text);
+
+  if(localStorage.getItem(PREFIX+r.id)!==text ||
+     localStorage.getItem(BACKUP+r.id)!==text){
+   throw new Error("写入校验失败");
+  }
+
+ }catch(e){
+  storageOK=false;
+  log("保存失败："+r.id+" "+e.message);
+ }
+
+ storageStatus();
+}
+
+async function get(path,attempts=2){
+ let error;
+
+ for(let i=0;i<attempts;i++){
+  const controller=new AbortController();
+  const timer=setTimeout(
+   ()=>controller.abort(),8000
+  );
+
+  try{
+   const response=await fetch(API+path,{
+    cache:"no-store",
+    signal:controller.signal
+   });
+
+   if(!response.ok){
+    throw new Error("HTTP "+response.status);
+   }
+
+   return await response.json();
+
+  }catch(e){
+   error=e;
+
+  }finally{
+   clearTimeout(timer);
+  }
+
+  if(i+1<attempts){
+   await new Promise(r=>setTimeout(r,500));
+  }
+ }
+
+ throw error;
+}
+
+async function syncClock(){
+ const start=Date.now();
+
+ const data=await get("/api/v3/time");
+
+ const end=Date.now();
+
+ if(!Number.isFinite(data.serverTime)){
+  throw new Error("服务器时间异常");
+ }
+
+ if(end-start>3000){
+  throw new Error("时间同步延迟过大");
+ }
+
+ clockOffset=data.serverTime-(start+end)/2;
+ clockReady=true;
+}
+
+async function quote(){
+ const before=now();
+
+ const data=await get(
+  "/api/v3/ticker/price?symbol=ETHUSDT",1
+ );
+
+ const after=now();
+ const price=Number(data.price);
+
+ if(!Number.isFinite(price)||price<=0){
+  throw new Error("报价异常");
+ }
+
+ return {price,before,after};
+}
+
+function parseBars(raw){
+ if(!Array.isArray(raw)){
+  throw new Error("K线格式异常");
+ }
+
+ return raw.map(k=>({
+  t:Number(k[0]),
+  o:Number(k[1]),
+  c:Number(k[4]),
+  v:Number(k[5]),
+  end:Number(k[6]),
+  buy:Number(k[9])
+ }));
+}
+
+function rsiWilder(bars,n){
+ let gain=0,loss=0;
+ let initialized=false;
+
+ for(let i=1;i<bars.length;i++){
+  const d=bars[i].c-bars[i-1].c;
+  const g=Math.max(d,0);
+  const l=Math.max(-d,0);
+
+  if(!initialized){
+   gain=g;
+   loss=l;
+   initialized=true;
+  }else{
+   gain=gain*(1-1/n)+g/n;
+   loss=loss*(1-1/n)+l/n;
+  }
+ }
+
+ return gain+loss>0?
+  100*gain/(gain+loss):NaN;
+}
+
+function calculate(bars){
+ const recent=bars.slice(-15);
+ const base=bars.slice(-45,-15);
+
+ const volume=sum(recent.map(b=>b.v));
+ const buy=sum(recent.map(b=>b.buy));
+ const normal=sum(base.map(b=>b.v))/30*15;
+
+ const flow=volume>0?
+  (2*buy-volume)/volume:NaN;
+
+ const rvol=normal>0?
+  volume/normal:NaN;
+
+ const ret=Math.log(recent[14].c)-
+  Math.log(recent[0].o);
+
+ let variance=0;
+
+ for(let i=bars.length-15;i<bars.length;i++){
+  const r=Math.log(bars[i].c)-
+   Math.log(bars[i-1].c);
+
+  variance+=r*r;
+ }
+
+ const norm=variance>0?
+  ret/Math.sqrt(variance):NaN;
+
+ const align=Math.sign(flow)*norm;
+ const rsi=rsiWilder(bars,30);
+
+ const m22=
+  Math.abs(flow)>=0.2 &&
+  rvol>=1.75 &&
+  align>=0.75
+  ?-Math.sign(flow):0;
+
+ const c10=
+  m22===-1 && rsi>=RSI_THRESHOLD
+  ?-1:0;
+
+ return {flow,rvol,align,rsi,m22,c10};
+}
+
+function directionText(d){
+ return d===1?"UP":d===-1?"DOWN":"等待";
+}
+
+function showSignal(id,d){
+ $(id).textContent=directionText(d);
+ $(id).className="value "+
+  (d===1?"green":d===-1?"red":"yellow");
+}
+
+function addSignal(model,d,f,minute,q){
+ if(!d||!storageOK)return;
+
+ const id=model+"_"+minute;
+
+ if(records.has(id))return;
+
+ const overlap=list().some(r=>
+  r.model===model &&
+  q.after<r.expiry &&
+  q.after>=r.entryTime
+ );
+
+ if(overlap)return;
+
+ const r={
+  id,
+  model,
+  version:"V45B",
+  signalMinute:minute,
+  entryTime:q.after,
+  entryPrice:q.price,
+  expiry:q.after+600000,
+  direction:d,
+  flow:f.flow,
+  rvol:f.rvol,
+  alignment:f.align,
+  rsi:f.rsi,
+  exitTime:null,
+  exitPrice:null,
+  pnl:null,
+  result:"PENDING",
+  settlementType:"PENDING",
+  source:"SPOT_PROXY"
+ };
+
+ persist(r);
+
+ log(model+" 模拟记录已生成 "+
+  directionText(d));
+}
+
+function finish(r,price,time,type){
+ const outcome=
+  Math.sign(price-r.entryPrice)*r.direction;
+
+ r.exitPrice=price;
+ r.exitTime=time;
+ r.pnl=outcome>0?0.8:outcome<0?-1:0;
+
+ r.result=
+  outcome>0?"WIN":outcome<0?"LOSS":"TIE";
+
+ r.settlementType=type;
+
+ persist(r);
+
+ log(r.model+" "+type+" "+r.result);
+}
+
+async function pollQuote(){
+ if(quoteBusy||document.hidden)return;
+
+ quoteBusy=true;
+
+ try{
+  if(!clockReady)await syncClock();
+
+  const q=await quote();
+
+  $("price").textContent="$"+fmt(q.price);
+  $("updated").textContent=timeText(q.after);
+
+  for(const r of list()){
+   if(r.result!=="PENDING")continue;
+
+   if(q.before>=r.expiry &&
+      q.after-r.expiry<=15000){
+
+    finish(r,q.price,q.after,"LIVE");
+
+   }else if(q.after-r.expiry>15000){
+
+    r.result="RECOVERY_PENDING";
+    r.settlementType="RECOVERY_PENDING";
+
+    persist(r);
+
+    log(r.model+" 错过实时结算，等待补查");
+   }
+  }
+
+  $("status").textContent="行情正常";
+  $("status").className="green";
+
+ }catch(e){
+  $("status").textContent=
+   "行情暂时异常，记录保留";
+
+  $("status").className="yellow";
+
+ }finally{
+  quoteBusy=false;
+  render();
+ }
+}
+
+async function detect(){
+ if(signalBusy||document.hidden||
+    !storageOK)return;
+
+ signalBusy=true;
+
+ try{
+  await syncClock();
+
+  const minute=Math.floor(now()/MINUTE)*MINUTE;
+
+  if(lastMinute===minute)return;
+
+  const raw=await get(
+   "/api/v3/klines?symbol=ETHUSDT"+
+   "&interval=1m&limit=1000"+
+   "&endTime="+(minute-1)
+  );
+
+  const bars=parseBars(raw)
+   .filter(b=>b.end<minute);
+
+  if(bars.length<900){
+   throw new Error("历史数据不足");
+  }
+
+  if(bars[bars.length-1].t!==minute-MINUTE){
+   throw new Error("最新K线尚未完成");
+  }
+
+  for(let i=1;i<bars.length;i++){
+   if(bars[i].t-bars[i-1].t!==MINUTE){
+    throw new Error("K线存在缺口");
+   }
+  }
+
+  const f=calculate(bars);
+
+  if(!Object.values(f).every(Number.isFinite)){
+   throw new Error("特征异常");
+  }
+
+  $("flow").textContent=fmt(f.flow,4);
+  $("rvol").textContent=fmt(f.rvol,3)+"x";
+  $("align").textContent=fmt(f.align,3);
+  $("rsi").textContent=fmt(f.rsi,3);
+
+  $("featureTime").textContent=timeText(minute);
+
+  if(now()-minute>20000){
+   showSignal("m22",0);
+   showSignal("c10",0);
+
+   lastMinute=minute;
+   return;
+  }
+
+  if(f.m22||f.c10){
+   const q=await quote();
+
+   if(q.after-minute<=20000 &&
+      q.before>=minute &&
+      q.after-q.before<=5000){
+
+    addSignal("M22",f.m22,f,minute,q);
+    addSignal("C10",f.c10,f,minute,q);
+
+    showSignal("m22",f.m22);
+    showSignal("c10",f.c10);
+
+   }else{
+    showSignal("m22",0);
+    showSignal("c10",0);
+
+    log("报价延迟，未生成模拟记录");
+   }
+
+  }else{
+   showSignal("m22",0);
+   showSignal("c10",0);
+  }
+
+  lastMinute=minute;
+
+ }catch(e){
+  showSignal("m22",0);
+  showSignal("c10",0);
+
+  log("模型检测异常："+e.message);
+
+ }finally{
+  signalBusy=false;
+  render();
+ }
+}
+
+async function recover(){
+ if(recoveryBusy||document.hidden||
+    !clockReady)return;
+
+ recoveryBusy=true;
+
+ try{
+  for(const r of list()){
+
+   const eligible=
+    r.result==="RECOVERY_PENDING" ||
+    r.result==="MISSED" ||
+    (r.result==="PENDING" &&
+     now()-r.expiry>15000);
+
+   if(!eligible)continue;
+
+   const target=
+    Math.floor(r.expiry/MINUTE)*MINUTE;
+
+   if(now()<target+MINUTE)continue;
+
+   try{
+    const raw=await get(
+     "/api/v3/klines?symbol=ETHUSDT"+
+     "&interval=1m&limit=1"+
+     "&startTime="+target+
+     "&endTime="+(target+MINUTE-1)
+    );
+
+    const bars=parseBars(raw);
+
+    if(bars.length!==1 ||
+       bars[0].t!==target ||
+       !Number.isFinite(bars[0].o) ||
+       bars[0].o<=0)continue;
+
+    finish(r,bars[0].o,target,"BACKFILL");
+
+   }catch(e){
+    log("历史补查失败，记录保留");
+   }
+  }
+
+ }finally{
+  recoveryBusy=false;
+  render();
+ }
+}
+
+function stats(rows){
+ const wins=rows.filter(r=>r.result==="WIN").length;
+ const losses=rows.filter(r=>r.result==="LOSS").length;
+ const ties=rows.filter(r=>r.result==="TIE").length;
+
+ const pnl=sum(rows.map(r=>r.pnl));
+
+ let equity=0,peak=0,dd=0;
+
+ for(const r of rows.slice().sort(
+  (a,b)=>a.exitTime-b.exitTime
+ )){
+  equity+=r.pnl;
+  peak=Math.max(peak,equity);
+  dd=Math.max(dd,peak-equity);
+ }
+
+ return `
+ <div class="grid">
+  <div>
+   <div class="label">模拟胜率</div>
+   <div class="value">${
+    rows.length?fmt(wins/rows.length*100)+"%":"--"
+   }</div>
+  </div>
+  <div>
+   <div class="label">每1U模拟期望</div>
+   <div class="value">${
+    rows.length?fmt(pnl/rows.length,4):"--"
+   }</div>
+  </div>
+ </div>
+ <div class="small">
+  有效 ${rows.length} 笔 |
+  胜 ${wins} | 负 ${losses} | 平 ${ties}<br>
+  累计模拟盈亏 ${fmt(pnl)} U<br>
+  最大回撤 ${fmt(dd)} U
+ </div>`;
+}
+
+function render(){
+ let normal="",backfill="";
+
+ for(const model of MODELS){
+  const all=list().filter(r=>r.model===model);
+
+  const live=all.filter(r=>
+   r.settlementType==="LIVE" &&
+   Number.isFinite(r.pnl)
+  );
+
+  const recovered=all.filter(r=>
+   r.settlementType==="BACKFILL" &&
+   Number.isFinite(r.pnl)
+  );
+
+  const pending=all.filter(r=>
+   r.result==="PENDING" ||
+   r.result==="RECOVERY_PENDING" ||
+   r.result==="MISSED"
+  ).length;
+
+  normal+=`
+   <h3>${model}</h3>
+   ${stats(live)}
+   <div class="small">待处理 ${pending} 笔</div>
+   <hr>`;
+
+  backfill+=`
+   <h3>${model}</h3>
+   ${stats(recovered)}
+   <hr>`;
+ }
+
+ $("stats").innerHTML=normal;
+ $("recovered").innerHTML=backfill;
+
+ $("history").replaceChildren();
+
+ const rows=list().reverse().slice(0,50);
+
+ if(!rows.length){
+  $("history").textContent="暂无记录";
+ }
+
+ for(const r of rows){
+  const div=document.createElement("div");
+  div.className="record";
+
+  div.textContent=
+   timeText(r.entryTime)+" | "+
+   r.model+" | "+
+   directionText(r.direction)+" | "+
+   r.result+" | "+
+   (r.settlementType||"LEGACY");
+
+  $("history").appendChild(div);
+ }
+
+ storageStatus();
+}
+
+function download(text,name,type){
+ const blob=new Blob([text],{type});
+ const url=URL.createObjectURL(blob);
+
+ const a=document.createElement("a");
+ a.href=url;
+ a.download=name;
+
+ document.body.appendChild(a);
+ a.click();
+ a.remove();
+
+ setTimeout(()=>URL.revokeObjectURL(url),10000);
+}
+
+function exportJSON(){
+ download(
+  JSON.stringify(list(),null,2),
+  "ETH_E10_V45B_"+Date.now()+".json",
+  "application/json"
+ );
+}
+
+function exportCSV(){
+ const cols=[
+  "id","model","version","signalMinute",
+  "entryTime","entryPrice","expiry",
+  "direction","flow","rvol","alignment",
+  "rsi","exitTime","exitPrice","pnl",
+  "result","settlementType","source",
+  "updatedAt"
+ ];
+
+ const escapeCSV=v=>
+  '"'+String(v??"").replace(/"/g,'""')+'"';
+
+ const rows=[cols.join(",")];
+
+ for(const r of list()){
+  rows.push(cols.map(c=>escapeCSV(r[c])).join(","));
+ }
+
+ download(
+  "\uFEFF"+rows.join("\n"),
+  "ETH_E10_V45B_"+Date.now()+".csv",
+  "text/csv;charset=utf-8"
+ );
+}
+
+async function refreshAll(){
+ try{
+  await syncClock();
+ }catch(e){
+  log("时间同步失败："+e.message);
+  return;
+ }
+
+ await pollQuote();
+
+ await Promise.allSettled([
+  detect(),
+  recover()
+ ]);
+}
+
+window.addEventListener("storage",event=>{
+ if(event.key&&
+    event.key.startsWith(PREFIX)&&
+    event.newValue){
+  try{
+   merge(JSON.parse(event.newValue));
+   render();
+  }catch(e){
+   log("跨页面记录同步异常");
+  }
+ }
+});
+
+document.addEventListener("visibilitychange",()=>{
+ if(!document.hidden){
+  load();
+  render();
+  refreshAll();
+ }
+});
+
+load();
+render();
+
+log("V4.5B 初始化完成");
+
+refreshAll();
+
+setInterval(pollQuote,3000);
+
+setInterval(()=>{
+ if(document.hidden)return;
+
+ if(now()%MINUTE>=2000 &&
+    now()%MINUTE<=20000){
+  detect();
+ }
+},2000);
+
+setInterval(recover,30000);
+
+</script>
+</body>
+</html>
