@@ -1146,5 +1146,761 @@ setInterval(recover,30000);
 })();
 </script>
 
+<script>
+(function(){
+
+ const OBS_KEY="ETH_E10_V46A_OBS_";
+ const RUN_KEY="ETH_E10_V46A_RUNTIME";
+ const MAX_OBS=500;
+ const observations=new Map();
+
+ let latest=null;
+ let observerOK=true;
+ let lastError="";
+ let lastTick=Date.now();
+ let lastQuote=null;
+
+ let runtime={
+  visibleSeconds:0,
+  quoteHealthySeconds:0,
+  detectedMinutes:0,
+  missedMinutes:0,
+  networkErrors:0,
+  lastDetectedMinute:null
+ };
+
+ // 独立存储，不修改原有记录
+
+ function fail(e){
+  observerOK=false;
+  lastError=e.message||String(e);
+ }
+
+ try{
+  const saved=localStorage.getItem(RUN_KEY);
+
+  if(saved){
+   runtime={
+    ...runtime,
+    ...JSON.parse(saved)
+   };
+  }
+
+  for(let i=0;i<localStorage.length;i++){
+   const key=localStorage.key(i);
+
+   if(key&&key.startsWith(OBS_KEY)){
+    const row=JSON.parse(
+     localStorage.getItem(key)
+    );
+
+    if(row&&row.id){
+     observations.set(row.id,row);
+    }
+   }
+  }
+
+ }catch(e){
+  fail(e);
+ }
+
+ function saveObservation(row){
+
+  if(!observerOK)return;
+
+  try{
+   localStorage.setItem(
+    OBS_KEY+row.id,
+    JSON.stringify(row)
+   );
+
+   observations.set(row.id,row);
+
+  }catch(e){
+   fail(e);
+  }
+ }
+
+ function saveRuntime(){
+
+  if(!observerOK)return;
+
+  try{
+   localStorage.setItem(
+    RUN_KEY,
+    JSON.stringify(runtime)
+   );
+  }catch(e){
+   fail(e);
+  }
+ }
+
+ // 创建观察界面
+
+ const panel=document.createElement("div");
+
+ panel.className="card";
+
+ panel.innerHTML=`
+  <h3>V4.6A 市场观察</h3>
+
+  <div class="small">
+   仅记录市场状态，不参与预测
+  </div>
+
+  <div class="grid">
+
+   <div>
+    <div class="label">30分钟涨跌幅</div>
+    <div id="obsRet30" class="value">--</div>
+   </div>
+
+   <div>
+    <div class="label">60分钟涨跌幅</div>
+    <div id="obsRet60" class="value">--</div>
+   </div>
+
+   <div>
+    <div class="label">ER60</div>
+    <div id="obsER60" class="value">--</div>
+   </div>
+
+   <div>
+    <div class="label">ADX14</div>
+    <div id="obsADX" class="value">--</div>
+   </div>
+
+  </div>
+
+  <div id="obsRuntime" class="small"></div>
+  <div id="obsStatus" class="small"></div>
+
+  <button id="obsExport">
+   导出市场观察CSV
+  </button>
+
+  <button id="obsBackup" class="secondary">
+   导出市场观察JSON
+  </button>
+
+ </div>
+ `;
+
+ const soundPanel=$("enableSound");
+
+ if(soundPanel){
+  soundPanel.closest(".card")
+   .insertAdjacentElement("afterend",panel);
+ }else{
+  document.querySelector("h1")
+   .insertAdjacentElement("afterend",panel);
+ }
+
+ // 补充最高价、最低价
+ // 保留原始解析函数的所有字段
+
+ const originalParseBars=parseBars;
+
+ parseBars=function(raw){
+
+  const bars=originalParseBars(raw);
+
+  for(let i=0;i<bars.length;i++){
+   bars[i].h=Number(raw[i][2]);
+   bars[i].l=Number(raw[i][3]);
+  }
+
+  return bars;
+ };
+
+ function safeDiv(a,b){
+  return b>0?a/b:null;
+ }
+
+ function ret(bars,n,offset=0){
+
+  const end=bars.length-1-offset;
+  const start=end-n;
+
+  if(start<0)return null;
+
+  return 100*Math.log(
+   bars[end].c/bars[start].c
+  );
+ }
+
+ function er(bars,n){
+
+  const end=bars.length-1;
+  const start=end-n;
+
+  if(start<0)return null;
+
+  let path=0;
+
+  for(let i=start+1;i<=end;i++){
+
+   path+=Math.abs(
+    bars[i].c-bars[i-1].c
+   );
+  }
+
+  return safeDiv(
+   Math.abs(
+    bars[end].c-bars[start].c
+   ),
+   path
+  );
+ }
+
+ function imbalance(bars,n,offset=0){
+
+  const end=bars.length-offset;
+  const start=end-n;
+
+  if(start<0)return null;
+
+  const selected=bars.slice(start,end);
+
+  const volume=sum(
+   selected.map(b=>b.v)
+  );
+
+  const buy=sum(
+   selected.map(b=>b.buy)
+  );
+
+  return safeDiv(
+   2*buy-volume,
+   volume
+  );
+ }
+
+ // Wilder ADX
+
+ function adx(bars,n=14){
+
+  if(bars.length<2*n+1)return null;
+
+  const tr=[];
+  const plus=[];
+  const minus=[];
+
+  for(let i=1;i<bars.length;i++){
+
+   const b=bars[i];
+   const p=bars[i-1];
+
+   const up=b.h-p.h;
+   const down=p.l-b.l;
+
+   tr.push(Math.max(
+    b.h-b.l,
+    Math.abs(b.h-p.c),
+    Math.abs(b.l-p.c)
+   ));
+
+   plus.push(
+    up>down&&up>0?up:0
+   );
+
+   minus.push(
+    down>up&&down>0?down:0
+   );
+  }
+
+  let atr=sum(tr.slice(0,n));
+  let pdm=sum(plus.slice(0,n));
+  let mdm=sum(minus.slice(0,n));
+
+  const dx=[];
+
+  for(let i=n-1;i<tr.length;i++){
+
+   if(i>=n){
+
+    atr=atr-atr/n+tr[i];
+
+    pdm=pdm-pdm/n+plus[i];
+
+    mdm=mdm-mdm/n+minus[i];
+   }
+
+   const p=atr>0?100*pdm/atr:0;
+   const m=atr>0?100*mdm/atr:0;
+
+   dx.push(
+    p+m>0?
+    100*Math.abs(p-m)/(p+m):0
+   );
+  }
+
+  if(dx.length<n)return null;
+
+  let value=sum(dx.slice(0,n))/n;
+
+  for(let i=n;i<dx.length;i++){
+
+   value=(value*(n-1)+dx[i])/n;
+  }
+
+  return value;
+ }
+
+ function snapshot(bars){
+
+  const result={};
+
+  for(const n of [5,15,30,60,120]){
+   result["ret"+n]=ret(bars,n);
+  }
+
+  for(const n of [15,30,60,120]){
+   result["er"+n]=er(bars,n);
+  }
+
+  for(const n of [5,15,30,60]){
+   result["flow"+n]=imbalance(bars,n);
+  }
+
+  result.adx14=adx(bars,14);
+
+  result.flowChange15=
+   imbalance(bars,15)-
+   imbalance(bars,15,15);
+
+  result.acceleration5=
+   ret(bars,5)-ret(bars,5,5);
+
+  result.featureMinute=
+   bars[bars.length-1].t+MINUTE;
+
+  return result;
+ }
+
+ function updatePanel(){
+
+  if(latest){
+
+   $("obsRet30").textContent=
+    fmt(latest.ret30,3)+"%";
+
+   $("obsRet60").textContent=
+    fmt(latest.ret60,3)+"%";
+
+   $("obsER60").textContent=
+    fmt(latest.er60,3);
+
+   $("obsADX").textContent=
+    fmt(latest.adx14,2);
+  }
+
+  $("obsRuntime").textContent=
+   "前台观察约 "+
+   fmt(runtime.visibleSeconds/3600,2)+
+   " 小时 | 报价健康约 "+
+   fmt(runtime.quoteHealthySeconds/3600,2)+
+   " 小时 | 有效特征分钟 "+
+   runtime.detectedMinutes+
+   " | 检测间隔缺口 "+
+   runtime.missedMinutes+
+   " | 报价请求失败 "+
+   runtime.networkErrors;
+
+  $("obsStatus").textContent=
+   "市场观察记录 "+observations.size+
+   " 条 / "+MAX_OBS+
+   (observerOK?
+    " | 存储正常":
+    " | 已停止新增："+lastError);
+
+  $("obsStatus").className=
+   observerOK?"small green":"small red";
+ }
+
+ // 观察原始特征计算
+ // 不改变原始计算结果
+
+ const originalCalculate=calculate;
+
+ calculate=function(bars){
+
+  const result=originalCalculate(bars);
+
+  try{
+
+   latest=snapshot(bars);
+
+   const minute=latest.featureMinute;
+
+   if(Object.values(result)
+      .every(Number.isFinite)&&
+      now()-minute>=0&&
+      now()-minute<=20000){
+
+    const previous=
+     runtime.lastDetectedMinute;
+
+    if(previous===null||minute>previous){
+
+     if(previous!==null){
+
+      const gap=Math.round(
+       (minute-previous)/MINUTE
+      )-1;
+
+      runtime.missedMinutes+=
+       Math.max(0,gap);
+     }
+
+     runtime.detectedMinutes++;
+
+     runtime.lastDetectedMinute=minute;
+
+     saveRuntime();
+    }
+   }
+
+   updatePanel();
+
+  }catch(e){
+   fail(e);
+  }
+
+  return result;
+ };
+
+ // 观察新生成的模拟记录
+ // 保留已经存在的声音提醒
+
+ const previousAddSignal=addSignal;
+
+ addSignal=function(model,d,f,minute,q){
+
+  const id=model+"_"+minute;
+  const existed=records.has(id);
+
+  previousAddSignal(model,d,f,minute,q);
+
+  try{
+
+   if(existed||
+      !records.has(id)||
+      !storageOK||
+      !observerOK||
+      !latest||
+      latest.featureMinute!==minute){
+
+    return;
+   }
+
+   if(observations.size>=MAX_OBS){
+
+    fail(new Error(
+     "观察记录达到上限，请导出备份"
+    ));
+
+    updatePanel();
+    return;
+   }
+
+   const r=records.get(id);
+
+   const row={
+
+    id:r.id,
+    model:r.model,
+    signalMinute:r.signalMinute,
+    entryTime:r.entryTime,
+    entryPrice:r.entryPrice,
+    expiry:r.expiry,
+    direction:r.direction,
+
+    originalFlow:r.flow,
+    originalRvol:r.rvol,
+    originalAlignment:r.alignment,
+    originalRSI:r.rsi,
+
+    ...latest,
+
+    path:[],
+    observedMaxPrice:r.entryPrice,
+    observedMinPrice:r.entryPrice,
+
+    result:"PENDING",
+    settlementType:"PENDING",
+
+    observationVersion:"V46A"
+   };
+
+   saveObservation(row);
+   updatePanel();
+
+  }catch(e){
+   fail(e);
+  }
+ };
+
+ // 复用原始报价请求
+ // 不额外请求行情API
+
+ const originalQuote=quote;
+
+ quote=async function(){
+
+  let q;
+
+  try{
+
+   q=await originalQuote();
+
+  }catch(e){
+
+   runtime.networkErrors++;
+   throw e;
+  }
+
+  try{
+
+   lastQuote=q.after;
+
+   if(observerOK){
+
+    for(const row of observations.values()){
+
+     if(q.after<row.entryTime||
+        q.after>row.expiry||
+        row.result!=="PENDING"){
+
+      continue;
+     }
+
+     row.observedMaxPrice=Math.max(
+      row.observedMaxPrice,q.price
+     );
+
+     row.observedMinPrice=Math.min(
+      row.observedMinPrice,q.price
+     );
+
+     const elapsed=q.after-row.entryTime;
+
+     const bucket=Math.floor(
+      elapsed/MINUTE
+     );
+
+     const old=row.path.find(
+      p=>p.minute===bucket
+     );
+
+     if(!old){
+
+      row.path.push({
+
+       minute:bucket,
+       time:q.after,
+       price:q.price
+
+      });
+     }
+
+     saveObservation(row);
+    }
+   }
+
+  }catch(e){
+   fail(e);
+  }
+
+  return q;
+ };
+
+ // 观察原始结算
+ // 不改变结算价格或结果
+
+ const originalFinish=finish;
+
+ finish=function(r,price,time,type){
+
+  originalFinish(r,price,time,type);
+
+  try{
+
+   const row=observations.get(r.id);
+
+   if(!row)return;
+
+   row.exitPrice=r.exitPrice;
+   row.exitTime=r.exitTime;
+   row.result=r.result;
+   row.pnl=r.pnl;
+   row.settlementType=r.settlementType;
+
+   row.observedUpPct=100*(
+    row.observedMaxPrice/
+    row.entryPrice-1
+   );
+
+   row.observedDownPct=100*(
+    row.observedMinPrice/
+    row.entryPrice-1
+   );
+
+   row.pathSamples=row.path.length;
+
+   saveObservation(row);
+
+   updatePanel();
+
+  }catch(e){
+   fail(e);
+  }
+ };
+
+ // 前台运行时间估算
+
+ setInterval(()=>{
+
+  const t=Date.now();
+  const elapsed=(t-lastTick)/1000;
+
+  lastTick=t;
+
+  if(!document.hidden&&
+     elapsed>0&&elapsed<=8){
+
+   runtime.visibleSeconds+=elapsed;
+
+   if(lastQuote!==null&&
+      now()-lastQuote<=10000){
+
+    runtime.quoteHealthySeconds+=elapsed;
+   }
+  }
+
+  saveRuntime();
+  updatePanel();
+
+ },5000);
+
+ document.addEventListener(
+  "visibilitychange",
+  ()=>{
+
+   lastTick=Date.now();
+   saveRuntime();
+  }
+ );
+
+ // 导出观察数据
+
+ $("obsExport").onclick=function(){
+
+  const cols=[
+
+   "id","model","signalMinute",
+   "entryTime","entryPrice","expiry",
+   "direction","featureMinute",
+
+   "originalFlow","originalRvol",
+   "originalAlignment","originalRSI",
+
+   "ret5","ret15","ret30",
+   "ret60","ret120",
+
+   "er15","er30","er60","er120",
+
+   "adx14",
+
+   "flow5","flow15","flow30","flow60",
+
+   "flowChange15","acceleration5",
+
+   "observedMaxPrice",
+   "observedMinPrice",
+
+   "observedUpPct",
+   "observedDownPct",
+
+   "pathSamples","path",
+
+   "exitTime","exitPrice",
+   "result","pnl","settlementType",
+
+   "observationVersion"
+  ];
+
+  const escape=v=>{
+
+   const text=typeof v==="object"&&v!==null?
+    JSON.stringify(v):String(v??"");
+
+   return '"'+
+    text.replace(/"/g,'""')+
+    '"';
+  };
+
+  const lines=[cols.join(",")];
+
+  for(const row of observations.values()){
+
+   lines.push(
+
+    cols.map(
+     c=>escape(row[c])
+    ).join(",")
+
+   );
+  }
+
+  download(
+
+   "\uFEFF"+lines.join("\n"),
+
+   "ETH_E10_V46A_OBSERVATION_"+
+   Date.now()+".csv",
+
+   "text/csv;charset=utf-8"
+
+  );
+ };
+
+ $("obsBackup").onclick=function(){
+
+  download(
+
+   JSON.stringify({
+
+    version:"V46A",
+
+    exportedAt:Date.now(),
+
+    runtime,
+
+    observerOK,
+
+    lastError,
+
+    observations:Array.from(
+     observations.values()
+    )
+
+   },null,2),
+
+   "ETH_E10_V46A_BACKUP_"+
+   Date.now()+".json",
+
+   "application/json"
+
+  );
+ };
+
+ updatePanel();
+
+ log("V4.6A 独立市场观察模块已加载");
+
+})();
+</script>
+
 </body>
 </html>
